@@ -108,14 +108,10 @@ class _NavDest {
 }
 
 const _navDestinations = <_NavDest>[
-  _NavDest(AppRoute.experiments, 'AutoML', Icons.science_outlined, Icons.science_rounded, 'MACHINE LEARNING'),
-  _NavDest(AppRoute.models, 'Trained Models', Icons.model_training_outlined, Icons.model_training_rounded, 'MACHINE LEARNING'),
-  _NavDest(AppRoute.copilot, 'Chat', Icons.forum_outlined, Icons.forum_rounded, 'WORKSPACE'),
-  _NavDest(AppRoute.upload, 'Datasets', Icons.folder_outlined, Icons.folder_rounded, 'WORKSPACE'),
-  _NavDest(AppRoute.home, 'Overview', Icons.dashboard_outlined, Icons.dashboard_rounded, 'WORKSPACE'),
-  _NavDest(AppRoute.profile, 'Profiling & Cleaning', Icons.fact_check_outlined, Icons.fact_check_rounded, 'ANALYSIS'),
-  _NavDest(AppRoute.dashboard, 'Exploratory Analysis', Icons.analytics_outlined, Icons.analytics_rounded, 'ANALYSIS'),
-  _NavDest(AppRoute.reports, 'Reports', Icons.description_outlined, Icons.description_rounded, 'OUTPUTS'),
+  _NavDest(AppRoute.home, 'Home', Icons.home_outlined, Icons.home_rounded, 'WORKSPACE'),
+  _NavDest(AppRoute.upload, 'Upload Dataset', Icons.upload_file_outlined, Icons.upload_file_rounded, 'WORKSPACE'),
+  _NavDest(AppRoute.experiments, 'AutoML Experiments', Icons.science_outlined, Icons.science_rounded, 'AUTOML'),
+  _NavDest(AppRoute.models, 'Trained Models', Icons.model_training_outlined, Icons.model_training_rounded, 'AUTOML'),
   _NavDest(AppRoute.settings, 'Settings', Icons.settings_outlined, Icons.settings_rounded, 'SYSTEM'),
 ];
 
@@ -372,13 +368,13 @@ class _PageHeaderState extends State<PageHeader> {
               width: 240,
               child: ZTextField(
                 controller: _search,
-                hint: 'Search datasets…',
+                hint: 'Search datasets and models…',
                 prefixIcon: Icons.search_rounded,
                 height: 38,
                 onChanged: s.setSearch,
                 onSubmitted: (q) {
                   s.setSearch(q);
-                  if (s.route != AppRoute.home && s.route != AppRoute.upload) s.go(AppRoute.home);
+                  if (s.route != AppRoute.home) s.go(AppRoute.home);
                 },
               ),
             ),
@@ -394,7 +390,7 @@ class _PageHeaderState extends State<PageHeader> {
                 s.setThemeMode(next);
               },
             ),
-            const _NotificationsButton(),
+            const WorkspaceNotifications(),
             ...widget.actions,
           ]),
         ],
@@ -403,8 +399,8 @@ class _PageHeaderState extends State<PageHeader> {
   }
 }
 
-class _NotificationsButton extends StatelessWidget {
-  const _NotificationsButton();
+class WorkspaceNotifications extends StatelessWidget {
+  const WorkspaceNotifications({super.key});
 
   @override
   Widget build(BuildContext context) {

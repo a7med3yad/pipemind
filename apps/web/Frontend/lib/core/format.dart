@@ -36,9 +36,6 @@ String fmtNum(num? v, {int decimals = 1}) {
 
 String fmtPct(num? v, {int decimals = 1}) => (v == null || v.isNaN || v.isInfinite) ? '—' : '${v.toStringAsFixed(decimals)}%';
 
-String fmtMoney(num? v, String currency, {bool compact = true}) =>
-    v == null || v.isNaN ? '—' : '$currency ${compact ? fmtCompact(v) : fmtInt(v)}';
-
 String fmtBytes(int bytes) {
   if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';

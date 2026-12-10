@@ -240,8 +240,29 @@ void main() {
     }
 
     await settle();
-    expect(find.text('Overview'), findsWidgets);
-    expect(find.text('clinical_cohort_study'), findsWidgets);
+    expect(find.text('Turn Your Data Into Intelligent Models'), findsWidgets);
+    final newExperiment = find.text('New Experiment').first;
+    await tester.tap(newExperiment);
+    await settle();
+    expect(s.route, AppRoute.experiments);
+
+    s.go(AppRoute.home);
+    await settle();
+    final trainedModels = find.text('View Trained Models');
+    await tester.ensureVisible(trainedModels);
+    await tester.tap(trainedModels);
+    await settle();
+    expect(s.route, AppRoute.models);
+
+    s.go(AppRoute.home);
+    await settle();
+    s.setSearch('clinical_cohort');
+    await settle();
+    final dataset = find.text('clinical_cohort_study');
+    await tester.ensureVisible(dataset);
+    await tester.tap(dataset);
+    await settle();
+    expect(s.route, AppRoute.profile);
 
     await tester.runAsync(() => s.openDataset(_dsId));
     s.go(AppRoute.profile);

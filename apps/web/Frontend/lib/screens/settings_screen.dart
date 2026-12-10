@@ -68,7 +68,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final updated = await s.api.updateUserProfile(
         displayName: name,
         preferences: {
-          'currency': s.currency,
           'theme': s.themeMode.name,
           'shareKpis': s.pref('shareKpis', true),
           'markGeneral': s.pref('markGeneral', true),
@@ -198,13 +197,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _ => 'Match system',
             },
             onChanged: s.setThemeMode,
-          ),
-          ZSelect<String>(
-            label: 'Numeric currency suffix',
-            width: 240,
-            value: s.currency,
-            items: const ['USD', 'EUR', 'GBP', 'EGP'],
-            onChanged: s.setCurrency,
           ),
         ]),
         const SizedBox(height: 12),

@@ -37,7 +37,9 @@ class _ModelsScreenState extends State<ModelsScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
   }
 
   @override
@@ -56,7 +58,14 @@ class _ModelsScreenState extends State<ModelsScreen> {
     });
     try {
       final paged = await s.api.listModels(page: 1, pageSize: 50);
+      if (!mounted) return;
       _models = paged.items;
+      final requested = s.selectedModelId;
+      s.selectedModelId = null;
+      if (requested != null) {
+        await _select(requested);
+        if (!mounted || _selected?.id == requested) return;
+      }
       if (_models.isNotEmpty) {
         final pick = _models.where((m) => m.id == _selected?.id).firstOrNull ??
             _models.where((m) => m.isSelected).firstOrNull ??

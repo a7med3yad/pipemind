@@ -312,6 +312,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final catDists = data.distributions?.categorical ?? const <CategoricalDistribution>[];
 
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Wrap(spacing: 10, runSpacing: 8, children: [
+        ZButton(label: 'Dataset chat', style: ZButtonStyle.outline, onPressed: () => s.go(AppRoute.copilot)),
+        ZButton(label: 'Dataset reports', style: ZButtonStyle.outline, onPressed: () => s.go(AppRoute.reports)),
+      ]),
+      const SizedBox(height: 16),
       if (data.metricsError != null) ...[
         ErrorBanner('Some metrics could not be computed: ${data.metricsError}', tone: Tone.warn, onRetry: () => _load(force: true)),
         const SizedBox(height: 16),

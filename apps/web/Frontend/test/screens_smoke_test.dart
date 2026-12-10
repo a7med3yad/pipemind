@@ -43,7 +43,7 @@ void main() {
   for (final size in const [Size(768, 1024), Size(1024, 768), Size(1280, 800), Size(1440, 900), Size(1920, 1080)]) {
     testWidgets('all routes render cleanly at ${size.width.toInt()}x${size.height.toInt()}', (tester) async {
       final s = await pumpApp(tester, size: size);
-      expect(find.text('Overview'), findsWidgets);
+      expect(find.text('Turn Your Data Into Intelligent Models'), findsWidgets);
       expect(find.text('Sales'), findsNothing);
       expect(find.text('HR'), findsNothing);
       expect(find.text('Marketing'), findsNothing);

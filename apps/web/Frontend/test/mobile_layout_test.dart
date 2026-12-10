@@ -40,7 +40,7 @@ void main() {
         }
 
         await settle();
-        expect(find.text('Overview'), findsWidgets);
+        expect(find.text('Turn Your Data Into Intelligent Models'), findsWidgets);
 
         await tester.runAsync(() => s.openDataset(fb.dsId));
         for (final route in [

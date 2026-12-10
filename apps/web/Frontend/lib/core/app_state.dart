@@ -133,9 +133,16 @@ class AppState extends ChangeNotifier {
     user = null;
     sessionExpired = expired;
     datasets = [];
+    datasetsLoaded = false;
     experiments = [];
     models = [];
     reports = [];
+    overviewLoading = false;
+    overviewLoaded = false;
+    overviewError = null;
+    selectedModelId = null;
+    selectedExperimentId = null;
+    experimentDatasetId = null;
     capabilities = null;
     currentDataset = null;
     dashboards.clear();
@@ -149,9 +156,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  String? selectedModelId;
+
+  void openModel(String id) {
+    selectedModelId = id;
+    go(AppRoute.models);
+  }
+
   String? selectedExperimentId;
+  String? experimentDatasetId;
   void openExperiments({String? datasetId, String? experimentId}) {
-    if (datasetId != null) currentDatasetId = datasetId;
+    experimentDatasetId = datasetId;
     selectedExperimentId = experimentId;
     go(AppRoute.experiments);
   }
@@ -194,7 +209,7 @@ class AppState extends ChangeNotifier {
     final path = currentPath;
     if (path == '/automl') return AppRoute.experiments;
     if (path == '/datasets') return AppRoute.upload;
-    if (path == '/mapping' || path == '/analysis') return AppRoute.dashboard;
+    if (path == '/analysis') return AppRoute.dashboard;
     return AppRoute.values.firstWhere((r) => path == '/${r.name}', orElse: () => AppRoute.home);
   }
 
@@ -212,11 +227,15 @@ class AppState extends ChangeNotifier {
   // ───────── Workspace Overview & Capabilities ─────────
   List<Dataset> datasets = [];
   bool datasetsLoading = false;
+  bool datasetsLoaded = false;
   String? datasetsError;
 
   List<MlExperiment> experiments = [];
   List<MlModel> models = [];
   List<Report> reports = [];
+  bool overviewLoading = false;
+  bool overviewLoaded = false;
+  String? overviewError;
   CapabilitiesReport? capabilities;
 
   String? currentDatasetId;
@@ -240,21 +259,40 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<List<T>> _allPages<T>(Future<PagedResponse<T>> Function(int) load) async {
+    final items = <T>[];
+    for (var page = 1; ; page++) {
+      final result = await load(page);
+      items.addAll(result.items);
+      if (!result.hasNext) return items;
+    }
+  }
+
   Future<void> refreshOverviewSummaries() async {
     final token = api.token;
-    if (token == null) return;
+    if (token == null || overviewLoading) return;
+    overviewLoading = true;
+    overviewError = null;
+    notifyListeners();
     try {
-      final results = await Future.wait<Object?>([
-        api.listExperiments(page: 1, pageSize: 20).then<Object?>((r) => r.items).catchError((_) => null),
-        api.listModels(page: 1, pageSize: 20).then<Object?>((r) => r.items).catchError((_) => null),
-        api.listAllReports().then<Object?>((r) => r).catchError((_) => null),
-      ]);
+      final (runs, registry, allReports) = await (
+        _allPages((page) => api.listExperiments(page: page, pageSize: 100)),
+        _allPages((page) => api.listModels(page: page, pageSize: 100)),
+        api.listAllReports().then<List<Report>?>((items) => items, onError: (Object _) => null),
+      ).wait;
       if (token != api.token) return;
-      if (results[0] is List<MlExperiment>) experiments = results[0] as List<MlExperiment>;
-      if (results[1] is List<MlModel>) models = results[1] as List<MlModel>;
-      if (results[2] is List<Report>) reports = results[2] as List<Report>;
-      notifyListeners();
-    } catch (_) {}
+      experiments = runs;
+      models = registry;
+      if (allReports != null) reports = allReports;
+      overviewLoaded = true;
+    } catch (_) {
+      if (token == api.token) overviewError = 'Could not load experiments and trained models.';
+    } finally {
+      if (token == api.token) {
+        overviewLoading = false;
+        notifyListeners();
+      }
+    }
   }
 
   Future<void> refreshDatasets() async {
@@ -274,6 +312,7 @@ class AppState extends ChangeNotifier {
       }
       all.sort((a, b) => (b.lastActivity ?? DateTime(0)).compareTo(a.lastActivity ?? DateTime(0)));
       datasets = all;
+      datasetsLoaded = true;
       if (currentDatasetId != null && currentDataset == null) {
         currentDataset = datasets.where((d) => d.id == currentDatasetId).firstOrNull;
       }
@@ -410,13 +449,6 @@ class AppState extends ChangeNotifier {
       ThemeMode.dark => 'dark',
       ThemeMode.system => 'system',
     });
-    notifyListeners();
-  }
-
-  String get currency => _prefs.getString('currency') ?? 'USD';
-  void setCurrency(String c) {
-    _prefs.setString('currency', c);
-    dashboards.clear();
     notifyListeners();
   }
 

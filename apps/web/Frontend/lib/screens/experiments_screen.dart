@@ -42,7 +42,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final s = context.read<AppState>();
-      _datasetId = s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
+      _datasetId = s.experimentDatasetId ?? s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
       _load(selectId: s.selectedExperimentId);
       if (_datasetId != null) _loadRecommendations(_datasetId!);
     });
@@ -78,15 +78,16 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     });
     try {
       if (s.datasets.isEmpty) await s.refreshDatasets();
-      _datasetId ??= s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
+      _datasetId ??= s.experimentDatasetId ?? s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
       final paged = await s.api.listExperiments(page: 1, pageSize: 50);
       _experiments = paged.items;
       final targetId = selectId ?? _selected?.id ?? s.selectedExperimentId;
-      MlExperiment? pick;
       if (targetId != null) {
-        pick = _experiments.where((e) => e.id == targetId).firstOrNull;
+        await _select(targetId, silent: true);
+        if (!mounted) return;
+        if (_selected?.id == targetId) return;
       }
-      pick ??= _experiments.isNotEmpty ? _experiments.first : null;
+      final pick = _experiments.firstOrNull;
       if (pick != null) {
         await _select(pick.id, silent: true);
       } else {

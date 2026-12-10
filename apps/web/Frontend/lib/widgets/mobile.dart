@@ -163,96 +163,32 @@ class MobileTabBar extends StatelessWidget {
     final s = context.watch<AppState>();
     final z = context.z;
     final idx = switch (s.route) {
-      AppRoute.experiments => 0,
-      AppRoute.models => 1,
-      AppRoute.copilot => 2,
-      AppRoute.upload || AppRoute.profile => 3,
-      AppRoute.home || AppRoute.dashboard || AppRoute.reports || AppRoute.settings => 4,
+      AppRoute.home => 0,
+      AppRoute.upload || AppRoute.profile || AppRoute.dashboard || AppRoute.copilot || AppRoute.reports => 1,
+      AppRoute.experiments => 2,
+      AppRoute.models => 3,
+      AppRoute.settings => 4,
     };
     const targets = [
+      AppRoute.home,
+      AppRoute.upload,
       AppRoute.experiments,
       AppRoute.models,
-      AppRoute.copilot,
-      AppRoute.upload,
       AppRoute.settings,
     ];
     return Container(
       decoration: BoxDecoration(border: Border(top: BorderSide(color: z.border))),
       child: NavigationBar(
         selectedIndex: idx,
-        onDestinationSelected: (i) {
-          if (i == 4) {
-            _openMoreSheet(context, s);
-          } else {
-            s.go(targets[i]);
-          }
-        },
+        onDestinationSelected: (i) => s.go(targets[i]),
         destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'Home'),
+          NavigationDestination(icon: Icon(Icons.upload_file_outlined), selectedIcon: Icon(Icons.upload_file_rounded), label: 'Upload'),
           NavigationDestination(icon: Icon(Icons.science_outlined), selectedIcon: Icon(Icons.science_rounded), label: 'AutoML'),
           NavigationDestination(icon: Icon(Icons.model_training_outlined), selectedIcon: Icon(Icons.model_training_rounded), label: 'Models'),
-          NavigationDestination(icon: Icon(Icons.forum_outlined), selectedIcon: Icon(Icons.forum_rounded), label: 'Chat'),
-          NavigationDestination(icon: Icon(Icons.folder_outlined), selectedIcon: Icon(Icons.folder_rounded), label: 'Datasets'),
-          NavigationDestination(icon: Icon(Icons.apps_outlined), selectedIcon: Icon(Icons.apps_rounded), label: 'More'),
+          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings_rounded), label: 'Settings'),
         ],
       ),
-    );
-  }
-
-  void _openMoreSheet(BuildContext context, AppState s) {
-    showMobileSheet(
-      context,
-      title: 'Workspace destinations',
-      builder: (ctx) => Column(children: [
-        MobileListRow(
-          divider: false,
-          leading: Icon(Icons.dashboard_outlined, color: ctx.z.textSecondary),
-          title: 'Overview',
-          chevron: true,
-          onTap: () {
-            Navigator.pop(ctx);
-            s.go(AppRoute.home);
-          },
-        ),
-        MobileListRow(
-          leading: Icon(Icons.fact_check_outlined, color: ctx.z.textSecondary),
-          title: 'Profiling & Cleaning',
-          subtitle: s.currentDataset?.originalFileName ?? 'Inspect quality and clean rows',
-          chevron: true,
-          onTap: () {
-            Navigator.pop(ctx);
-            s.go(AppRoute.profile);
-          },
-        ),
-        MobileListRow(
-          leading: Icon(Icons.analytics_outlined, color: ctx.z.textSecondary),
-          title: 'Exploratory Analysis',
-          chevron: true,
-          onTap: () {
-            Navigator.pop(ctx);
-            s.go(AppRoute.dashboard);
-          },
-        ),
-        MobileListRow(
-          leading: Icon(Icons.description_outlined, color: ctx.z.textSecondary),
-          title: 'Reports',
-          subtitle: '${s.reports.length} generated report(s)',
-          chevron: true,
-          onTap: () {
-            Navigator.pop(ctx);
-            s.go(AppRoute.reports);
-          },
-        ),
-        MobileListRow(
-          leading: Icon(Icons.settings_outlined, color: ctx.z.textSecondary),
-          title: 'Settings & Profile',
-          subtitle: s.user?.email,
-          chevron: true,
-          onTap: () {
-            Navigator.pop(ctx);
-            s.go(AppRoute.settings);
-          },
-        ),
-      ]),
     );
   }
 }
