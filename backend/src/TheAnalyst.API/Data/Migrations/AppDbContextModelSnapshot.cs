@@ -174,6 +174,14 @@ namespace TheAnalyst.API.Data.Migrations
                     b.Property<string>("FinalResponse")
                         .HasColumnType("text");
 
+                    b.Property<string>("LangfuseSessionId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("LangfuseTraceId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<int>("MaxToolCalls")
                         .HasColumnType("integer");
 
@@ -720,6 +728,14 @@ namespace TheAnalyst.API.Data.Migrations
                     b.Property<DateTime?>("HeartbeatAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("LangfuseSessionId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("LangfuseTraceId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<DateTime?>("LeaseExpiresAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -825,6 +841,156 @@ namespace TheAnalyst.API.Data.Migrations
                     b.HasIndex("PendingKind", "LeaseExpiresAt");
 
                     b.ToTable("Experiments");
+                });
+
+            modelBuilder.Entity("TheAnalyst.API.Domain.MlExecutionReport", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AgentRunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AvailableFormats")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DatasetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("DurationMs")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("ExecutionId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("ExecutionStatus")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid?>("ExperimentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("GeneratedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LangfuseSessionId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("LangfuseSnapshotJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("LangfuseTraceId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("LangfuseTraceStatus")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTime?>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LeaseOwner")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("MarkdownStorageKey")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<int>("MaxRetries")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("NextRetryAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PdfStorageKey")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<bool>("PendingGeneration")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("PrimaryFormat")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid?>("ProcessingJobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ReportName")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("ReportPayloadJson")
+                        .HasColumnType("text");
+
+                    b.Property<int>("RetryCount")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("RowVersion")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ServiceType")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AgentRunId");
+
+                    b.HasIndex("DatasetId");
+
+                    b.HasIndex("ExperimentId");
+
+                    b.HasIndex("LangfuseTraceId");
+
+                    b.HasIndex("ProcessingJobId");
+
+                    b.HasIndex("Status");
+
+                    b.HasIndex("OwnerId", "CreatedAt");
+
+                    b.HasIndex("OwnerId", "ServiceType", "ExecutionId")
+                        .IsUnique();
+
+                    b.HasIndex("PendingGeneration", "LeaseExpiresAt", "NextRetryAt");
+
+                    b.ToTable("MlExecutionReports");
                 });
 
             modelBuilder.Entity("TheAnalyst.API.Domain.MlModel", b =>
@@ -1278,6 +1444,45 @@ namespace TheAnalyst.API.Data.Migrations
                     b.Navigation("Dataset");
 
                     b.Navigation("Owner");
+                });
+
+            modelBuilder.Entity("TheAnalyst.API.Domain.MlExecutionReport", b =>
+                {
+                    b.HasOne("TheAnalyst.API.Domain.AgentRun", "AgentRun")
+                        .WithMany()
+                        .HasForeignKey("AgentRunId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TheAnalyst.API.Domain.Dataset", "Dataset")
+                        .WithMany()
+                        .HasForeignKey("DatasetId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TheAnalyst.API.Domain.Experiment", "Experiment")
+                        .WithMany()
+                        .HasForeignKey("ExperimentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("TheAnalyst.API.Domain.ApplicationUser", "Owner")
+                        .WithMany()
+                        .HasForeignKey("OwnerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TheAnalyst.API.Domain.ProcessingJob", "ProcessingJob")
+                        .WithMany()
+                        .HasForeignKey("ProcessingJobId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("AgentRun");
+
+                    b.Navigation("Dataset");
+
+                    b.Navigation("Experiment");
+
+                    b.Navigation("Owner");
+
+                    b.Navigation("ProcessingJob");
                 });
 
             modelBuilder.Entity("TheAnalyst.API.Domain.MlModel", b =>

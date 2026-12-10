@@ -11,7 +11,21 @@ import '../platform/navigation.dart';
 import 'dashboard_engine.dart';
 import 'dataset_inspector.dart';
 
-enum AppRoute { home, upload, profile, dashboard, experiments, models, copilot, reports, settings }
+enum AppRoute {
+  home,
+  upload,
+  profile,
+  dashboard,
+  experiments,
+  models,
+  copilot,
+  reports,
+  observabilityOverview,
+  infrastructureMonitoring,
+  mlReports,
+  serviceHealth,
+  settings,
+}
 
 /// Base API URL: web builds talk to same-origin `/api` unless overridden at compile time.
 String get defaultBaseUrl {
@@ -171,6 +185,12 @@ class AppState extends ChangeNotifier {
     go(AppRoute.experiments);
   }
 
+  String? selectedMlReportId;
+  void openMlReports({String? reportId}) {
+    selectedMlReportId = reportId;
+    go(AppRoute.mlReports);
+  }
+
   Future<void> _refreshUser(String token) async {
     try {
       final refreshed = await api.me();
@@ -210,12 +230,24 @@ class AppState extends ChangeNotifier {
     if (path == '/automl') return AppRoute.experiments;
     if (path == '/datasets') return AppRoute.upload;
     if (path == '/analysis') return AppRoute.dashboard;
+    if (path == '/observability' || path == '/observability/overview') return AppRoute.observabilityOverview;
+    if (path == '/observability/infrastructure' || path == '/infrastructure') return AppRoute.infrastructureMonitoring;
+    if (path == '/observability/reports' || path == '/ml-reports') return AppRoute.mlReports;
+    if (path == '/observability/services' || path == '/service-health') return AppRoute.serviceHealth;
     return AppRoute.values.firstWhere((r) => path == '/${r.name}', orElse: () => AppRoute.home);
   }
 
   void go(AppRoute r) {
     route = r;
-    pushPath(r == AppRoute.home ? '/' : '/${r.name}');
+    final path = switch (r) {
+      AppRoute.home => '/',
+      AppRoute.observabilityOverview => '/observability',
+      AppRoute.infrastructureMonitoring => '/observability/infrastructure',
+      AppRoute.mlReports => '/observability/reports',
+      AppRoute.serviceHealth => '/observability/services',
+      _ => '/${r.name}',
+    };
+    pushPath(path);
     notifyListeners();
   }
 

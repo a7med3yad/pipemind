@@ -518,6 +518,22 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
             Pill(exp.status, tone: _statusTone(exp.status)),
             if (!exp.isTerminal)
               ZButton(label: 'Cancel', style: ZButtonStyle.danger, height: 34, loading: _acting, onPressed: _acting ? null : _cancel),
+            if (exp.status == 'Completed' || exp.status == 'Failed')
+              ZButton(
+                label: 'ML Execution Report',
+                icon: Icons.assignment_outlined,
+                style: ZButtonStyle.outline,
+                height: 34,
+                onPressed: () async {
+                  final s = context.read<AppState>();
+                  try {
+                    final rep = await s.api.ensureExperimentMlReport(exp.id);
+                    if (mounted) s.openMlReports(reportId: rep.id);
+                  } on ApiException catch (e) {
+                    if (mounted) toast(context, e.message, error: true);
+                  }
+                },
+              ),
             if (exp.status == 'Failed')
               ZButton(label: 'Retry failed stage', style: ZButtonStyle.outline, height: 34, loading: _acting, onPressed: _acting ? null : _resumeFailed),
           ]),

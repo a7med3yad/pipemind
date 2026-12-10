@@ -230,15 +230,57 @@ public class DatasetController : ControllerBase
     [HttpPost("{datasetId:guid}/forecast")]
     public async Task<IActionResult> Forecast(
         Guid datasetId, [FromBody] MonthlyForecastRequest request,
-        [FromServices] IAiServiceClient ai, [FromServices] IFileStorageService storage, CancellationToken ct)
+        [FromServices] IAiServiceClient ai,
+        [FromServices] IFileStorageService storage,
+        [FromServices] TheAnalyst.API.Data.AppDbContext db,
+        [FromServices] IMlReportService? mlReports,
+        CancellationToken ct)
     {
-        var dataset = await _datasets.GetAsync(GetUserId(), datasetId, ct);
+        var userId = GetUserId();
+        var dataset = await _datasets.GetAsync(userId, datasetId, ct);
         if (dataset is null) return NotFound();
         if (dataset.Status == Domain.Enums.DatasetStatus.Failed)
             return Conflict(new { message = "Dataset profiling failed. Please reprocess before forecasting." });
-        await using var file = await storage.GetFileStreamAsync(dataset.StorageKey, ct);
-        var json = await ai.ForecastAsync(file, dataset.OriginalFileName, JsonSerializer.Serialize(request, AiJsonOptions), ct);
-        return Ok(JsonSerializer.Deserialize<JsonElement>(json));
+
+        var reqJson = JsonSerializer.Serialize(request, AiJsonOptions);
+        var job = new Domain.ProcessingJob
+        {
+            DatasetId = datasetId,
+            JobType = Domain.Enums.ProcessingJobType.Forecasting,
+            Status = Domain.Enums.ProcessingJobStatus.Running,
+            StartedAt = DateTime.UtcNow,
+            Parameters = reqJson
+        };
+        db.ProcessingJobs.Add(job);
+        await db.SaveChangesAsync(ct);
+
+        try
+        {
+            await using var file = await storage.GetFileStreamAsync(dataset.StorageKey, ct);
+            var json = await ai.ForecastAsync(file, dataset.OriginalFileName, reqJson, ct);
+            job.Status = Domain.Enums.ProcessingJobStatus.Completed;
+            job.CompletedAt = DateTime.UtcNow;
+            job.Result = json;
+            await db.SaveChangesAsync(ct);
+            if (mlReports is not null)
+            {
+                try { await mlReports.EnqueueForProcessingJobAsync(job, userId, dataset.Name, null, ct); } catch { }
+            }
+            return Ok(JsonSerializer.Deserialize<JsonElement>(json));
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            job.Status = Domain.Enums.ProcessingJobStatus.Failed;
+            job.CompletedAt = DateTime.UtcNow;
+            job.ErrorMessage = ex.Message;
+            await db.SaveChangesAsync(ct);
+            if (mlReports is not null)
+            {
+                try { await mlReports.EnqueueForProcessingJobAsync(job, userId, dataset.Name, null, ct); } catch { }
+            }
+            throw;
+        }
     }
 
     // ── Helpers ──

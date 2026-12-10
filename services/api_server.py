@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import base64
 import hmac
 import json
 import logging
@@ -12,6 +13,8 @@ import uuid
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+
+from agents.reporting.execution_report_service import build_execution_report
 
 from config.settings import (
     cleanup_expired_temp_files,
@@ -51,6 +54,7 @@ from services.automl_service import (
 )
 from services.logging_config import configure_logging, log_context
 from services.monitoring.metrics import record_http_request, record_prediction
+from services.tracking.tracing import fetch_langfuse_trace, get_langfuse_status
 
 log = logging.getLogger(__name__)
 
@@ -442,3 +446,36 @@ def endpoint_sandbox_preflight() -> dict[str, Any]:
     except Exception as exc:
         log.exception("Sandbox preflight failed")
         raise HTTPException(status_code=502, detail=f"Sandbox preflight failed: {exc}") from exc
+
+
+# ── Langfuse Observability & Unified Execution Report Endpoints ──
+
+@app.get("/api/v1/observability/langfuse/status", dependencies=[Depends(verify_internal_key)])
+def endpoint_langfuse_status() -> dict[str, Any]:
+    return get_langfuse_status()
+
+
+@app.get("/api/v1/observability/langfuse/traces/{trace_id}", dependencies=[Depends(verify_internal_key)])
+def endpoint_langfuse_trace(trace_id: str, session_id: str | None = None) -> dict[str, Any]:
+    return fetch_langfuse_trace(trace_id, session_id=session_id)
+
+
+@app.post("/api/v1/reports/execution/render", dependencies=[Depends(verify_internal_key)])
+async def endpoint_render_execution_report(request: Request) -> dict[str, Any]:
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Report payload must be a JSON object.")
+    # If AutoML has an existing markdown report on disk and caller didn't inline it, attach it cleanly
+    automl = payload.get("automl")
+    if isinstance(automl, dict) and automl.get("thread_id") and not automl.get("existing_markdown"):
+        try:
+            md_bytes, _, _ = get_experiment_artifact(str(automl["thread_id"]), "report_md")
+            automl["existing_markdown"] = md_bytes.decode("utf-8", errors="replace")
+        except Exception:
+            pass
+    rendered = build_execution_report(payload)
+    return {
+        "structured": rendered["structured"],
+        "markdown": rendered["markdown"],
+        "pdf_base64": base64.b64encode(rendered["pdf_bytes"]).decode("ascii"),
+    }

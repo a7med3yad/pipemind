@@ -216,6 +216,9 @@ services:
       AiService__BaseUrl: ${AiService__BaseUrl:-http://ai-service:8000}
       AiService__TimeoutSeconds: ${AiService__TimeoutSeconds:-120}
       AiService__ApiKey: ${INTERNAL_AI_SERVICE_KEY:?INTERNAL_AI_SERVICE_KEY must be set}
+      Prometheus__BaseUrl: ${PROMETHEUS_BASE_URL:-http://prometheus:9090/prometheus}
+      Prometheus__TimeoutSeconds: ${PROMETHEUS_TIMEOUT_SECONDS:-8}
+      Prometheus__CacheSeconds: ${PROMETHEUS_CACHE_SECONDS:-5}
 
       EnableApiDocs: ${ENABLE_API_DOCS:-false}
       ReverseProxy__TrustDockerNetwork: "true"

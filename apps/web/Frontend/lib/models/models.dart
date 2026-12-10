@@ -1,4 +1,5 @@
 // Data models matching TheAnalyst.API DTOs (camelCase JSON).
+export 'observability_models.dart';
 
 DateTime? _date(dynamic v) => v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
 int? _int(dynamic v) => v == null ? null : (v is num ? v.toInt() : int.tryParse(v.toString()));

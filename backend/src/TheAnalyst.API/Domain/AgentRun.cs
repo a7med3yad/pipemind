@@ -13,6 +13,8 @@ public class AgentRun : BaseEntity
     public DateTime? CompletedAt { get; set; }
     public string? ErrorMessage { get; set; }
     public int? TotalTokensUsed { get; set; }
+    public string? LangfuseTraceId { get; set; }
+    public string? LangfuseSessionId { get; set; }
 
     // Foreign keys
     public Guid ConversationId { get; set; }

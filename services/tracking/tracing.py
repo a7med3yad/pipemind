@@ -10,12 +10,16 @@
 """
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 import re
 import time
 import uuid
 from contextlib import contextmanager
 from typing import Any, Iterator
+
+log = logging.getLogger(__name__)
 
 _SECRET_KEY = re.compile(r"(api[_-]?key|secret|token|password|authorization|credential)", re.I)
 _SECRET_VALUE = re.compile(
@@ -82,6 +86,15 @@ class SpanHandle:
                 pass
 
 
+def compute_trace_id(seed: str) -> str:
+    """Return a deterministic 32-char lowercase hex Langfuse trace ID for a given seed."""
+    return hashlib.sha256(seed.encode("utf-8")).digest()[:16].hex()
+
+
+def _is_langfuse_configured() -> bool:
+    return bool(os.getenv("LANGFUSE_PUBLIC_KEY", "").strip() and os.getenv("LANGFUSE_SECRET_KEY", "").strip())
+
+
 class Tracer:
     def __init__(self, *, experiment_id: str, run_id: str | None = None, session_id: str | None = None, use_langfuse: bool | None = None):
         self.experiment_id = experiment_id
@@ -91,18 +104,26 @@ class Tracer:
         self._stack: list[str] = []
         self._lf = None
         if use_langfuse is None:
-            use_langfuse = bool(os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"))
+            use_langfuse = _is_langfuse_configured()
         if use_langfuse:
             try:
                 from langfuse import get_client
                 self._lf = get_client()
             except Exception:
                 self._lf = None
+        if self._lf is not None:
+            try:
+                self.trace_id = str(self._lf.create_trace_id(seed=self.experiment_id))
+            except Exception:
+                self.trace_id = compute_trace_id(self.experiment_id)
+        else:
+            self.trace_id = compute_trace_id(self.experiment_id)
 
     @contextmanager
     def span(self, name: str, *, kind: str = "span", input: Any = None, metadata: dict | None = None) -> Iterator[SpanHandle]:
         rec = {
             "id": uuid.uuid4().hex[:12], "parent_id": self._stack[-1] if self._stack else None,
+            "trace_id": self.trace_id,
             "name": name, "kind": kind, "status": "ok", "error": None,
             "metadata": {"experiment_id": self.experiment_id, "run_id": self.run_id,
                          "session_id": self.session_id, **sanitize(metadata or {})},
@@ -118,7 +139,7 @@ class Tracer:
                 kw = {}
                 if rec["parent_id"] is None:
                     # Same seed => same trace id, so every stage and every resume of one Experiment lands in ONE trace.
-                    kw["trace_context"] = {"trace_id": self._lf.create_trace_id(seed=self.experiment_id)}
+                    kw["trace_context"] = {"trace_id": self.trace_id}
                 cm = self._lf.start_as_current_observation(name=name, as_type=as_type, input=rec["input"], metadata=rec["metadata"], **kw)
                 lf_span = cm.__enter__()
                 if rec["parent_id"] is None:
@@ -167,7 +188,7 @@ class NullTracer(Tracer):
 
 def llm_callbacks(run_name: str) -> dict:
     """LangChain `config=` for LLM calls; empty when Langfuse is not configured."""
-    if not (os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")):
+    if not _is_langfuse_configured():
         return {}
     try:
         from langfuse.langchain import CallbackHandler
@@ -179,3 +200,219 @@ def llm_callbacks(run_name: str) -> dict:
 def extract_usage(message: Any) -> dict:
     meta = getattr(message, "usage_metadata", None)
     return dict(meta) if isinstance(meta, dict) else {}
+
+
+def _usage_int(usage: dict[str, Any], *keys: str) -> int:
+    for key in keys:
+        val = usage.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return int(val)
+    return 0
+
+
+def get_langfuse_status() -> dict[str, Any]:
+    """Return safe Langfuse configuration and connectivity status without exposing credentials."""
+    base_url = (os.getenv("LANGFUSE_BASE_URL") or os.getenv("LANGFUSE_HOST") or "https://cloud.langfuse.com").strip()
+    if not _is_langfuse_configured():
+        return {
+            "configured": False,
+            "reachable": False,
+            "status": "not_configured",
+            "base_url": base_url,
+            "error": "Langfuse keys (LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY) are not configured.",
+        }
+    try:
+        from langfuse import get_client
+        client = get_client()
+        ok = bool(client.auth_check())
+        return {
+            "configured": True,
+            "reachable": ok,
+            "status": "healthy" if ok else "unavailable",
+            "base_url": base_url,
+            "error": None if ok else "Langfuse authentication check returned false.",
+        }
+    except Exception as exc:
+        log.warning("Langfuse health/auth check failed: %s", exc)
+        return {
+            "configured": True,
+            "reachable": False,
+            "status": "unavailable",
+            "base_url": base_url,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def _normalize_observation(obs: Any) -> dict[str, Any]:
+    """Normalize a Langfuse ObservationV2 object or dict into a sanitized report summary."""
+    get = (lambda k, default=None: obs.get(k, default)) if isinstance(obs, dict) else (lambda k, default=None: getattr(obs, k, default))
+    usage_raw = get("usage_details") or get("usage") or {}
+    usage = usage_raw if isinstance(usage_raw, dict) else {}
+    inp_tokens = _usage_int(usage, "input", "input_tokens", "prompt_tokens")
+    out_tokens = _usage_int(usage, "output", "output_tokens", "completion_tokens")
+    tot_tokens = _usage_int(usage, "total", "total_tokens") or (inp_tokens + out_tokens)
+
+    latency_val = get("latency")
+    latency_ms: float | None = None
+    if isinstance(latency_val, (int, float)) and not isinstance(latency_val, bool):
+        # Langfuse ObservationV2 latency is in seconds
+        latency_ms = round(float(latency_val) * 1000.0, 2)
+    else:
+        st, et = get("start_time"), get("end_time")
+        if st is not None and et is not None:
+            try:
+                latency_ms = round((et - st).total_seconds() * 1000.0, 2)
+            except Exception:
+                latency_ms = None
+
+    total_cost = get("total_cost")
+    cost_usd = float(total_cost) if isinstance(total_cost, (int, float)) and not isinstance(total_cost, bool) else None
+    st_raw = get("start_time")
+    et_raw = get("end_time")
+
+    return {
+        "id": str(get("id") or ""),
+        "parent_id": str(get("parent_observation_id")) if get("parent_observation_id") else None,
+        "name": str(get("name") or "unnamed"),
+        "type": str(get("type") or "SPAN").lower(),
+        "level": str(get("level") or "DEFAULT"),
+        "status_message": sanitize(get("status_message")) if get("status_message") else None,
+        "model": str(get("model")) if get("model") else None,
+        "latency_ms": latency_ms,
+        "usage": {
+            "input_tokens": inp_tokens,
+            "output_tokens": out_tokens,
+            "total_tokens": tot_tokens,
+        } if (inp_tokens or out_tokens or tot_tokens) else None,
+        "cost_usd": cost_usd,
+        "started_at": st_raw.isoformat() if hasattr(st_raw, "isoformat") else (str(st_raw) if st_raw else None),
+        "ended_at": et_raw.isoformat() if hasattr(et_raw, "isoformat") else (str(et_raw) if et_raw else None),
+        "metadata": sanitize(get("metadata")) if get("metadata") else {},
+    }
+
+
+def fetch_langfuse_trace(
+    trace_id: str,
+    *,
+    session_id: str | None = None,
+    local_spans: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Fetch trace observations and LLM metrics from Langfuse with graceful fallback."""
+    safe_trace_id = (trace_id or "").strip()
+    local_list = list(local_spans or [])
+    base_result: dict[str, Any] = {
+        "trace_id": safe_trace_id,
+        "session_id": session_id,
+        "trace_status": "not_configured",
+        "trace_url": None,
+        "observations": [],
+        "llm_calls": [],
+        "token_usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+        "total_cost_usd": None,
+        "errors": [],
+        "metadata": {},
+        "local_spans_count": len(local_list),
+        "message": None,
+    }
+
+    if not safe_trace_id:
+        base_result["trace_status"] = "not_found"
+        base_result["message"] = "No Langfuse trace ID is associated with this execution."
+        return base_result
+
+    if not _is_langfuse_configured():
+        base_result["trace_status"] = "not_configured"
+        base_result["message"] = "Langfuse is not configured; using locally persisted execution metadata."
+        return base_result
+
+    try:
+        from langfuse import get_client
+        client = get_client()
+        raw_observations: list[Any] = []
+        for page in client.iter_observation_pages(
+            trace_id=safe_trace_id,
+            fields="core,basic,time,io,metadata,model,usage",
+            limit=100,
+            max_items=250,
+        ):
+            data = getattr(page, "data", None) or []
+            raw_observations.extend(data)
+
+        if not raw_observations:
+            base_result["trace_status"] = "not_found"
+            base_result["message"] = "Langfuse trace was not found yet (ingestion may still be in flight)."
+            return base_result
+
+        normalized = [_normalize_observation(obs) for obs in raw_observations]
+        normalized.sort(key=lambda o: o.get("started_at") or "")
+
+        total_in = sum((o["usage"]["input_tokens"] for o in normalized if o.get("usage")), 0)
+        total_out = sum((o["usage"]["output_tokens"] for o in normalized if o.get("usage")), 0)
+        total_tok = sum((o["usage"]["total_tokens"] for o in normalized if o.get("usage")), 0)
+        costs = [o["cost_usd"] for o in normalized if isinstance(o.get("cost_usd"), (int, float))]
+        total_cost = round(sum(costs), 6) if costs else None
+
+        llm_calls = [
+            {
+                "id": o["id"],
+                "name": o["name"],
+                "model": o["model"],
+                "latency_ms": o["latency_ms"],
+                "usage": o["usage"],
+                "cost_usd": o["cost_usd"],
+                "level": o["level"],
+                "status_message": o["status_message"],
+            }
+            for o in normalized
+            if o["type"] == "generation" or o["model"] is not None or o["usage"] is not None
+        ]
+        errors = [
+            {
+                "observation_id": o["id"],
+                "name": o["name"],
+                "message": o["status_message"] or "Observation recorded ERROR level",
+            }
+            for o in normalized
+            if o["level"].upper() == "ERROR"
+        ]
+
+        trace_url = None
+        try:
+            trace_url = client.get_trace_url(trace_id=safe_trace_id)
+        except Exception:
+            trace_url = None
+
+        first_obs = raw_observations[0]
+        resolved_session = session_id or getattr(first_obs, "session_id", None)
+        trace_tags = getattr(first_obs, "tags", None)
+        trace_name = getattr(first_obs, "trace_name", None)
+
+        return {
+            "trace_id": safe_trace_id,
+            "session_id": resolved_session,
+            "trace_status": "available",
+            "trace_url": trace_url,
+            "trace_name": trace_name,
+            "tags": list(trace_tags) if trace_tags else [],
+            "observations": normalized,
+            "llm_calls": llm_calls,
+            "token_usage": {
+                "input_tokens": total_in,
+                "output_tokens": total_out,
+                "total_tokens": total_tok,
+            },
+            "total_cost_usd": total_cost,
+            "errors": errors,
+            "metadata": {
+                "observation_count": len(normalized),
+                "llm_call_count": len(llm_calls),
+                "models_used": sorted({c["model"] for c in llm_calls if c.get("model")}),
+            },
+            "local_spans_count": len(local_list),
+            "message": "Trace synchronized from Langfuse.",
+        }
+    except Exception as exc:
+        log.warning("Failed to fetch Langfuse trace %s: %s", safe_trace_id, exc)
+        base_result["trace_status"] = "unavailable"
+        base_result["message"] = f"Langfuse temporarily unavailable ({type(exc).__name__}: {exc})."
+        return base_result

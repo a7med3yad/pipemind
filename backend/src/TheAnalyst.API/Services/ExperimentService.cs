@@ -122,6 +122,14 @@ public sealed class ExperimentService : IExperimentService
             exp.PythonExperimentId = eid.GetString();
         if (root.TryGetProperty("run_id", out var rid) && rid.ValueKind == JsonValueKind.String)
             exp.PythonRunId = rid.GetString();
+        if (root.TryGetProperty("langfuse_trace_id", out var ltid) && ltid.ValueKind == JsonValueKind.String)
+            exp.LangfuseTraceId = ltid.GetString();
+        else if (!string.IsNullOrWhiteSpace(exp.PythonExperimentId) && string.IsNullOrWhiteSpace(exp.LangfuseTraceId))
+            exp.LangfuseTraceId = MlReportService.ComputeLangfuseTraceId(exp.PythonExperimentId);
+        if (root.TryGetProperty("langfuse_session_id", out var lsid) && lsid.ValueKind == JsonValueKind.String)
+            exp.LangfuseSessionId = lsid.GetString();
+        else if (string.IsNullOrWhiteSpace(exp.LangfuseSessionId))
+            exp.LangfuseSessionId = exp.ThreadId;
         if (root.TryGetProperty("current_node", out var cn) && cn.ValueKind == JsonValueKind.String)
             exp.CurrentNode = cn.GetString();
         if (root.TryGetProperty("task_type", out var tt) && tt.ValueKind == JsonValueKind.String)

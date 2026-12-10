@@ -106,6 +106,7 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var ai = scope.ServiceProvider.GetRequiredService<IAiServiceClient>();
         var storage = scope.ServiceProvider.GetRequiredService<IFileStorageService>();
+        var mlReports = scope.ServiceProvider.GetService<IMlReportService>();
 
         var now = DateTime.UtcNow;
         var leaseDuration = TimeSpan.FromSeconds(Math.Clamp(_jobsOptions.LeaseSeconds, 30, 3600));
@@ -164,7 +165,7 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
 
         try
         {
-            await ExecuteClaimedExperimentAsync(db, ai, storage, exp, ct);
+            await ExecuteClaimedExperimentAsync(db, ai, storage, mlReports, exp, ct);
         }
         finally
         {
@@ -210,6 +211,7 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
         AppDbContext db,
         IAiServiceClient ai,
         IFileStorageService storage,
+        IMlReportService? mlReports,
         Experiment exp,
         CancellationToken ct)
     {
@@ -273,6 +275,18 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
             {
                 await PersistCompletedArtifactsToStorageAsync(db, ai, storage, exp, ct);
             }
+
+            if (mlReports is not null && exp.Status is ExperimentStatus.Completed or ExperimentStatus.Failed)
+            {
+                try
+                {
+                    await mlReports.EnqueueForExperimentAsync(exp, ct);
+                }
+                catch (Exception repEx)
+                {
+                    _log.LogWarning(repEx, "Failed to enqueue ML execution report for Experiment {ExperimentId}", exp.Id);
+                }
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -302,6 +316,18 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
                 exp.CompletedAt = DateTime.UtcNow;
             }
             await db.SaveChangesAsync(ct);
+
+            if (mlReports is not null && exp.Status == ExperimentStatus.Failed)
+            {
+                try
+                {
+                    await mlReports.EnqueueForExperimentAsync(exp, ct);
+                }
+                catch (Exception repEx)
+                {
+                    _log.LogWarning(repEx, "Failed to enqueue ML execution report for failed Experiment {ExperimentId}", exp.Id);
+                }
+            }
         }
     }
 
@@ -360,6 +386,14 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
             exp.PythonExperimentId = eid.GetString();
         if (root.TryGetProperty("run_id", out var rid) && rid.ValueKind == JsonValueKind.String)
             exp.PythonRunId = rid.GetString();
+        if (root.TryGetProperty("langfuse_trace_id", out var ltid) && ltid.ValueKind == JsonValueKind.String)
+            exp.LangfuseTraceId = ltid.GetString();
+        else if (!string.IsNullOrWhiteSpace(exp.PythonExperimentId) && string.IsNullOrWhiteSpace(exp.LangfuseTraceId))
+            exp.LangfuseTraceId = MlReportService.ComputeLangfuseTraceId(exp.PythonExperimentId);
+        if (root.TryGetProperty("langfuse_session_id", out var lsid) && lsid.ValueKind == JsonValueKind.String)
+            exp.LangfuseSessionId = lsid.GetString();
+        else if (string.IsNullOrWhiteSpace(exp.LangfuseSessionId))
+            exp.LangfuseSessionId = exp.ThreadId;
         if (root.TryGetProperty("current_node", out var cn) && cn.ValueKind == JsonValueKind.String)
             exp.CurrentNode = cn.GetString();
         if (root.TryGetProperty("task_type", out var tt) && tt.ValueKind == JsonValueKind.String)

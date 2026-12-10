@@ -12,10 +12,11 @@ public sealed class ConversationService : IConversationService
     private readonly AppDbContext _db;
     private readonly IAiServiceClient _ai;
     private readonly ILogger<ConversationService> _log;
+    private readonly IMlReportService? _mlReports;
 
-    public ConversationService(AppDbContext db, IAiServiceClient ai, ILogger<ConversationService> log)
+    public ConversationService(AppDbContext db, IAiServiceClient ai, ILogger<ConversationService> log, IMlReportService? mlReports = null)
     {
-        _db = db; _ai = ai; _log = log;
+        _db = db; _ai = ai; _log = log; _mlReports = mlReports;
     }
 
     public async Task<ChatConversation> CreateAsync(Guid userId, string title, Guid? datasetId, CancellationToken ct)
@@ -107,18 +108,37 @@ public sealed class ConversationService : IConversationService
 
     public async Task<ChatMessage> SendMessageAsync(Guid userId, Guid conversationId, string content, CancellationToken ct)
     {
-        var (conversation, userMessage, chatPayload) = await PrepareUserTurnAsync(userId, conversationId, content, ct);
+        var (conversation, userMessage, run, chatPayload) = await PrepareUserTurnAsync(userId, conversationId, content, ct);
 
         // Call AI
         ChatMessage assistantMessage;
+        string? modelName = null;
         try
         {
             var aiResponse = await _ai.ChatAsync(chatPayload, ct);
             var responseContent = AiServiceClient.ReadAnswer(aiResponse);
 
+            using (var doc = JsonDocument.Parse(aiResponse))
+            {
+                if (doc.RootElement.TryGetProperty("trace_id", out var tid) && tid.ValueKind == JsonValueKind.String)
+                    run.LangfuseTraceId = tid.GetString() ?? run.LangfuseTraceId;
+                if (doc.RootElement.TryGetProperty("session_id", out var sid) && sid.ValueKind == JsonValueKind.String)
+                    run.LangfuseSessionId = sid.GetString() ?? run.LangfuseSessionId;
+                if (doc.RootElement.TryGetProperty("model", out var mod) && mod.ValueKind == JsonValueKind.String)
+                    modelName = mod.GetString();
+                if (doc.RootElement.TryGetProperty("usage", out var usg) && usg.ValueKind == JsonValueKind.Object &&
+                    usg.TryGetProperty("total_tokens", out var tt) && tt.ValueKind == JsonValueKind.Number)
+                    run.TotalTokensUsed = tt.GetInt32();
+            }
+
+            run.FinalResponse = responseContent;
+            run.Status = AgentRunStatus.Completed;
+            run.CompletedAt = DateTime.UtcNow;
+
             assistantMessage = new ChatMessage
             {
                 ConversationId = conversationId,
+                AgentRunId = run.Id,
                 Role = MessageRole.Assistant,
                 Content = responseContent
             };
@@ -126,9 +146,14 @@ public sealed class ConversationService : IConversationService
         catch (Exception ex)
         {
             _log.LogWarning(ex, "AI chat failed for conversation {ConversationId}", conversationId);
+            run.Status = AgentRunStatus.Failed;
+            run.CompletedAt = DateTime.UtcNow;
+            run.ErrorMessage = ex.Message;
+
             assistantMessage = new ChatMessage
             {
                 ConversationId = conversationId,
+                AgentRunId = run.Id,
                 Role = MessageRole.Assistant,
                 Content = "I'm sorry, the AI service is currently unavailable. Please try again later."
             };
@@ -137,6 +162,20 @@ public sealed class ConversationService : IConversationService
         conversation.UpdatedAt = DateTime.UtcNow;
         _db.ChatMessages.Add(assistantMessage);
         await _db.SaveChangesAsync(ct);
+
+        if (_mlReports is not null)
+        {
+            try
+            {
+                await _mlReports.EnqueueForAgentRunAsync(
+                    run, userId, conversation.DatasetId, run.LangfuseTraceId, run.LangfuseSessionId, modelName, conversation.Title, ct);
+            }
+            catch (Exception repEx)
+            {
+                _log.LogWarning(repEx, "Failed to enqueue ML report for chat run {RunId}", run.Id);
+            }
+        }
+
         return assistantMessage;
     }
 
@@ -147,10 +186,12 @@ public sealed class ConversationService : IConversationService
         Func<string, Task> onSseEvent,
         CancellationToken ct)
     {
-        var (conversation, _, chatPayload) = await PrepareUserTurnAsync(userId, conversationId, content, ct);
+        var (conversation, _, run, chatPayload) = await PrepareUserTurnAsync(userId, conversationId, content, ct);
 
         var sb = new System.Text.StringBuilder();
         string? finalContent = null;
+        string? modelName = null;
+        string? streamError = null;
 
         try
         {
@@ -178,6 +219,12 @@ public sealed class ConversationService : IConversationService
                 {
                     if (doc.RootElement.TryGetProperty("response", out var respEl) && respEl.ValueKind == JsonValueKind.String)
                         finalContent = respEl.GetString();
+                    if (doc.RootElement.TryGetProperty("trace_id", out var tid) && tid.ValueKind == JsonValueKind.String)
+                        run.LangfuseTraceId = tid.GetString() ?? run.LangfuseTraceId;
+                    if (doc.RootElement.TryGetProperty("session_id", out var sid) && sid.ValueKind == JsonValueKind.String)
+                        run.LangfuseSessionId = sid.GetString() ?? run.LangfuseSessionId;
+                    if (doc.RootElement.TryGetProperty("model", out var mod) && mod.ValueKind == JsonValueKind.String)
+                        modelName = mod.GetString();
                 }
             }
         }
@@ -185,6 +232,7 @@ public sealed class ConversationService : IConversationService
         catch (Exception ex)
         {
             _log.LogWarning(ex, "AI streaming chat failed for conversation {ConversationId}", conversationId);
+            streamError = ex.Message;
             if (sb.Length == 0)
             {
                 const string fallback = "I'm sorry, the AI service is currently unavailable. Please try again later.";
@@ -197,15 +245,34 @@ public sealed class ConversationService : IConversationService
             ? finalContent!
             : (sb.Length > 0 ? sb.ToString() : "I'm sorry, the AI service returned an empty response.");
 
+        run.Status = streamError is null ? AgentRunStatus.Completed : AgentRunStatus.Failed;
+        run.CompletedAt = DateTime.UtcNow;
+        run.FinalResponse = responseText;
+        run.ErrorMessage = streamError;
+
         var assistantMessage = new ChatMessage
         {
             ConversationId = conversationId,
+            AgentRunId = run.Id,
             Role = MessageRole.Assistant,
             Content = responseText
         };
         conversation.UpdatedAt = DateTime.UtcNow;
         _db.ChatMessages.Add(assistantMessage);
         await _db.SaveChangesAsync(ct);
+
+        if (_mlReports is not null)
+        {
+            try
+            {
+                await _mlReports.EnqueueForAgentRunAsync(
+                    run, userId, conversation.DatasetId, run.LangfuseTraceId, run.LangfuseSessionId, modelName, conversation.Title, ct);
+            }
+            catch (Exception repEx)
+            {
+                _log.LogWarning(repEx, "Failed to enqueue ML report for streamed chat run {RunId}", run.Id);
+            }
+        }
 
         await onSseEvent(JsonSerializer.Serialize(new
         {
@@ -223,16 +290,29 @@ public sealed class ConversationService : IConversationService
         return assistantMessage;
     }
 
-    private async Task<(ChatConversation Conversation, ChatMessage UserMessage, string Payload)> PrepareUserTurnAsync(
+    private async Task<(ChatConversation Conversation, ChatMessage UserMessage, AgentRun Run, string Payload)> PrepareUserTurnAsync(
         Guid userId, Guid conversationId, string content, CancellationToken ct)
     {
         var conversation = await _db.ChatConversations
             .FirstOrDefaultAsync(c => c.Id == conversationId && c.UserId == userId, ct)
             ?? throw new KeyNotFoundException("Conversation not found.");
 
+        var run = new AgentRun
+        {
+            ConversationId = conversationId,
+            UserQuery = content,
+            Status = AgentRunStatus.Running,
+            StartedAt = DateTime.UtcNow,
+        };
+        var execSeed = $"chat-{run.Id:N}";
+        run.LangfuseTraceId = MlReportService.ComputeLangfuseTraceId(execSeed);
+        run.LangfuseSessionId = conversationId.ToString("N");
+        _db.AgentRuns.Add(run);
+
         var userMessage = new ChatMessage
         {
             ConversationId = conversationId,
+            AgentRunId = run.Id,
             Role = MessageRole.User,
             Content = content
         };
@@ -269,11 +349,13 @@ public sealed class ConversationService : IConversationService
 
         var chatPayload = JsonSerializer.Serialize(new
         {
+            execution_id = execSeed,
+            session_id = run.LangfuseSessionId,
             messages = history.AsEnumerable().Reverse(),
             dataset_context = datasetContext is null ? (object)new { } : JsonSerializer.Deserialize<JsonElement>(datasetContext),
             question = content
         });
 
-        return (conversation, userMessage, chatPayload);
+        return (conversation, userMessage, run, chatPayload);
     }
 }

@@ -112,6 +112,10 @@ const _navDestinations = <_NavDest>[
   _NavDest(AppRoute.upload, 'Upload Dataset', Icons.upload_file_outlined, Icons.upload_file_rounded, 'WORKSPACE'),
   _NavDest(AppRoute.experiments, 'AutoML Experiments', Icons.science_outlined, Icons.science_rounded, 'AUTOML'),
   _NavDest(AppRoute.models, 'Trained Models', Icons.model_training_outlined, Icons.model_training_rounded, 'AUTOML'),
+  _NavDest(AppRoute.observabilityOverview, 'Overview', Icons.monitor_heart_outlined, Icons.monitor_heart_rounded, 'OBSERVABILITY'),
+  _NavDest(AppRoute.infrastructureMonitoring, 'Infrastructure', Icons.dns_outlined, Icons.dns_rounded, 'OBSERVABILITY'),
+  _NavDest(AppRoute.mlReports, 'ML Execution Reports', Icons.assignment_outlined, Icons.assignment_rounded, 'OBSERVABILITY'),
+  _NavDest(AppRoute.serviceHealth, 'Service Health', Icons.health_and_safety_outlined, Icons.health_and_safety_rounded, 'OBSERVABILITY'),
   _NavDest(AppRoute.settings, 'Settings', Icons.settings_outlined, Icons.settings_rounded, 'SYSTEM'),
 ];
 

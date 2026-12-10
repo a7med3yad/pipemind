@@ -169,8 +169,8 @@ class ZAnalystApi {
     };
   }
 
-  Future<DownloadedFile> _download(String path, String fallbackName) async {
-    final req = http.Request('GET', _uri(path));
+  Future<DownloadedFile> _download(String path, String fallbackName, {Map<String, dynamic>? query}) async {
+    final req = http.Request('GET', _uri(path, query));
     req.headers.addAll(_headers()..remove('Accept'));
     final res = await _run(req);
     var name = fallbackName;
@@ -660,4 +660,71 @@ class ZAnalystApi {
   /// GET /api/v1/models/{id}/report/pdf
   Future<DownloadedFile> downloadModelReportPdf(String id, String fallbackName) =>
       _download('/api/v1/models/$id/report/pdf', fallbackName);
+
+  // ───────────────────────── Observability & Prometheus ─────────────────────────
+
+  /// GET /api/v1/observability/overview
+  Future<ObservabilityOverviewData> getObservabilityOverview() async =>
+      ObservabilityOverviewData.fromJson(Map<String, dynamic>.from(await _send('GET', '/api/v1/observability/overview') as Map));
+
+  /// GET /api/v1/observability/infrastructure?range=...
+  Future<InfrastructureMonitoringData> getInfrastructureMonitoring({String range = '15m'}) async =>
+      InfrastructureMonitoringData.fromJson(Map<String, dynamic>.from(
+        await _send('GET', '/api/v1/observability/infrastructure', query: {'range': range}) as Map,
+      ));
+
+  /// GET /api/v1/observability/services
+  Future<ServiceHealthData> getServiceHealth() async =>
+      ServiceHealthData.fromJson(Map<String, dynamic>.from(await _send('GET', '/api/v1/observability/services') as Map));
+
+  // ───────────────────────── ML Execution Reports (Langfuse) ─────────────────────────
+
+  /// GET /api/v1/ml-reports
+  Future<PagedResponse<MlExecutionReportSummary>> listMlReports({
+    String? search,
+    String? serviceType,
+    String? status,
+    DateTime? from,
+    DateTime? to,
+    int page = 1,
+    int pageSize = 20,
+  }) async =>
+      PagedResponse.fromJson(
+        await _send('GET', '/api/v1/ml-reports', query: {
+          if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+          if (serviceType != null && serviceType != 'All') 'serviceType': serviceType,
+          if (status != null && status != 'All') 'status': status,
+          if (from != null) 'from': from.toUtc().toIso8601String(),
+          if (to != null) 'to': to.toUtc().toIso8601String(),
+          'page': page,
+          'pageSize': pageSize,
+        }),
+        MlExecutionReportSummary.fromJson,
+      );
+
+  /// GET /api/v1/ml-reports/{id}
+  Future<MlExecutionReportSummary> getMlReport(String id) async =>
+      MlExecutionReportSummary.fromJson(Map<String, dynamic>.from(await _send('GET', '/api/v1/ml-reports/$id') as Map));
+
+  /// GET /api/v1/ml-reports/{id}/preview
+  Future<MlExecutionReportPreview> getMlReportPreview(String id) async =>
+      MlExecutionReportPreview.fromJson(Map<String, dynamic>.from(await _send('GET', '/api/v1/ml-reports/$id/preview') as Map));
+
+  /// GET /api/v1/ml-reports/{id}/download?format=pdf|markdown
+  Future<DownloadedFile> downloadMlReport(String id, {String format = 'pdf', String? fallbackName}) =>
+      _download(
+        '/api/v1/ml-reports/$id/download',
+        fallbackName ?? 'ml_execution_report.${format == 'markdown' ? 'md' : 'pdf'}',
+        query: {'format': format},
+      );
+
+  /// POST /api/v1/ml-reports/{id}/retry
+  Future<MlExecutionReportSummary> retryMlReport(String id) async =>
+      MlExecutionReportSummary.fromJson(Map<String, dynamic>.from(await _send('POST', '/api/v1/ml-reports/$id/retry') as Map));
+
+  /// POST /api/v1/ml-reports/experiments/{experimentId}/ensure
+  Future<MlExecutionReportSummary> ensureExperimentMlReport(String experimentId) async =>
+      MlExecutionReportSummary.fromJson(Map<String, dynamic>.from(
+        await _send('POST', '/api/v1/ml-reports/experiments/$experimentId/ensure') as Map,
+      ));
 }

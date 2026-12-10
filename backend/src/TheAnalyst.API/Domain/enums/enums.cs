@@ -18,7 +18,8 @@ public enum ProcessingJobType
     Analysis = 2,
     ReportGeneration = 3,
     AnomalyDetection = 4,
-    MetricsCalculation = 5
+    MetricsCalculation = 5,
+    Forecasting = 6
 }
 
 public enum ProcessingJobStatus
@@ -92,4 +93,12 @@ public enum ExperimentStatus
     Completed = 6,
     Failed = 7,
     Cancelled = 8
+}
+
+public enum MlExecutionReportStatus
+{
+    Pending = 0,
+    Generating = 1,
+    Ready = 2,
+    Failed = 3
 }

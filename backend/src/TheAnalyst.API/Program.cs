@@ -211,10 +211,24 @@ builder.Services.AddScoped<IConversationService, ConversationService>();
 builder.Services.AddScoped<IAgentService, AgentService>();
 builder.Services.AddScoped<IExperimentService, ExperimentService>();
 builder.Services.AddScoped<IModelService, ModelService>();
+builder.Services.AddScoped<IMlReportService, MlReportService>();
+
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<PrometheusApiMetrics>();
+
+builder.Services.AddOptions<PrometheusOptions>()
+    .Bind(builder.Configuration.GetSection(PrometheusOptions.SectionName))
+    .PostConfigure(o => o.BaseUrl = PrometheusOptions.ResolveBaseUrl(builder.Configuration, builder.Environment))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
 
 builder.Services.AddSingleton<ExperimentBackgroundService>();
 builder.Services.AddSingleton<IExperimentQueue>(sp => sp.GetRequiredService<ExperimentBackgroundService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ExperimentBackgroundService>());
+
+builder.Services.AddSingleton<MlReportBackgroundService>();
+builder.Services.AddSingleton<IMlReportQueue>(sp => sp.GetRequiredService<MlReportBackgroundService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<MlReportBackgroundService>());
 
 builder.Services.AddTransient<CorrelationIdDelegatingHandler>();
 
@@ -257,6 +271,14 @@ builder.Services.AddHttpClient<IAiServiceClient, AiServiceClient>(client =>
         client.DefaultRequestHeaders.Add("X-Internal-Key", aiApiKey);
 }).AddHttpMessageHandler<CorrelationIdDelegatingHandler>();
 
+var promBaseUrl = PrometheusOptions.ResolveBaseUrl(builder.Configuration, builder.Environment);
+builder.Services.AddHttpClient<IPrometheusMonitoringService, PrometheusMonitoringService>(client =>
+{
+    client.BaseAddress = new Uri(promBaseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(
+        Math.Clamp(builder.Configuration.GetValue<int>("Prometheus:TimeoutSeconds", 8), 1, 60));
+});
+
 // ── Health Checks ──
 builder.Services.AddHealthChecks()
     .AddNpgSql(dbConnectionString,
@@ -279,6 +301,7 @@ if (app.Environment.IsDevelopment() ||
 // ── Middleware Pipeline ──
 app.UseForwardedHeaders();
 app.UseMiddleware<CorrelationIdMiddleware>();
+app.UseMiddleware<PrometheusMetricsMiddleware>();
 app.UseMiddleware<GlobalExceptionMiddleware>();
 
 // API docs in Development, or in any environment when EnableApiDocs=true
@@ -308,6 +331,12 @@ app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.Health
 {
     Predicate = check => check.Tags.Contains("ready")
 });
+
+// ── Internal Prometheus scrape endpoint (Docker network only; not routed via Nginx) ──
+app.MapGet("/metrics", (PrometheusApiMetrics metrics) =>
+    Results.Text(metrics.RenderPrometheusText(), "text/plain; version=0.0.4; charset=utf-8"))
+    .AllowAnonymous()
+    .ExcludeFromDescription();
 
 app.Run();
 

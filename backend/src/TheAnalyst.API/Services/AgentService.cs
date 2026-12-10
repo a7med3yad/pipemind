@@ -12,12 +12,14 @@ public sealed class AgentService : IAgentService
     private readonly AppDbContext _db;
     private readonly IAiServiceClient _ai;
     private readonly ILogger<AgentService> _log;
+    private readonly IMlReportService? _mlReports;
 
-    public AgentService(AppDbContext db, IAiServiceClient ai, ILogger<AgentService> log)
+    public AgentService(AppDbContext db, IAiServiceClient ai, ILogger<AgentService> log, IMlReportService? mlReports = null)
     {
         _db = db;
         _ai = ai;
         _log = log;
+        _mlReports = mlReports;
     }
 
     public async Task<AgentRun> CreateRunAsync(Guid userId, Guid conversationId, string query, Guid? datasetId, CancellationToken ct)
@@ -56,6 +58,10 @@ public sealed class AgentService : IAgentService
         await _db.SaveChangesAsync(ct);
 
         var startedAt = DateTime.UtcNow;
+        var execSeed = $"agent-{run.Id:N}";
+        string? traceId = MlReportService.ComputeLangfuseTraceId(execSeed);
+        string? sessionId = conversationId.ToString("N");
+        string? modelName = null;
         try
         {
             var context = BuildContext(dataset);
@@ -70,6 +76,8 @@ public sealed class AgentService : IAgentService
 
             var chatPayload = JsonSerializer.Serialize(new
             {
+                execution_id = execSeed,
+                session_id = sessionId,
                 messages = history.AsEnumerable().Reverse(),
                 dataset_context = context is null ? (object)new { } : JsonSerializer.Deserialize<JsonElement>(context)
             });
@@ -77,12 +85,27 @@ public sealed class AgentService : IAgentService
             var aiResponse = await _ai.ChatAsync(chatPayload, ct);
 
             var responseContent = AiServiceClient.ReadAnswer(aiResponse);
+            using (var doc = JsonDocument.Parse(aiResponse))
+            {
+                if (doc.RootElement.TryGetProperty("trace_id", out var tid) && tid.ValueKind == JsonValueKind.String)
+                    traceId = tid.GetString() ?? traceId;
+                if (doc.RootElement.TryGetProperty("session_id", out var sid) && sid.ValueKind == JsonValueKind.String)
+                    sessionId = sid.GetString() ?? sessionId;
+                if (doc.RootElement.TryGetProperty("model", out var mod) && mod.ValueKind == JsonValueKind.String)
+                    modelName = mod.GetString();
+                if (doc.RootElement.TryGetProperty("usage", out var usg) && usg.ValueKind == JsonValueKind.Object &&
+                    usg.TryGetProperty("total_tokens", out var tt) && tt.ValueKind == JsonValueKind.Number)
+                    run.TotalTokensUsed = tt.GetInt32();
+            }
+
             var completedAt = DateTime.UtcNow;
 
             run.FinalResponse = responseContent;
             run.Status = AgentRunStatus.Completed;
             run.CompletedAt = completedAt;
             run.ToolCallCount = dataset is not null ? 1 : 0;
+            run.LangfuseTraceId = traceId;
+            run.LangfuseSessionId = sessionId;
 
             if (dataset is not null)
             {
@@ -113,6 +136,8 @@ public sealed class AgentService : IAgentService
             run.Status = AgentRunStatus.Failed;
             run.CompletedAt = DateTime.UtcNow;
             run.ErrorMessage = ex.Message;
+            run.LangfuseTraceId = traceId;
+            run.LangfuseSessionId = sessionId;
 
             _db.ChatMessages.Add(new ChatMessage
             {
@@ -124,6 +149,20 @@ public sealed class AgentService : IAgentService
         }
 
         await _db.SaveChangesAsync(ct);
+
+        if (_mlReports is not null && run.Status is AgentRunStatus.Completed or AgentRunStatus.Failed)
+        {
+            try
+            {
+                await _mlReports.EnqueueForAgentRunAsync(
+                    run, userId, dataset?.Id, run.LangfuseTraceId, run.LangfuseSessionId, modelName, conversation.Title, ct);
+            }
+            catch (Exception repEx)
+            {
+                _log.LogWarning(repEx, "Failed to enqueue ML execution report for AgentRun {RunId}", run.Id);
+            }
+        }
+
         return run;
     }
 

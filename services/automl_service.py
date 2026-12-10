@@ -40,7 +40,7 @@ from services.execution.factory import create_execution_agent, create_optimizati
 from services.llm.factory import create_chat_model
 from services.logging_config import log_context
 from services.registry.registry_service import RegistryService
-from services.tracking.tracing import Tracer
+from services.tracking.tracing import Tracer, compute_trace_id
 from services.tracking.tracking_service import ExperimentTracking
 from services.validation.input_validator import (
     ensure_within_directory,
@@ -195,6 +195,8 @@ def _serialize_snapshot(run: PipeMindRun | None, thread_id: str, *, state_overri
         "thread_id": thread_id,
         "experiment_id": exp_id,
         "run_id": state.get("run_id") or live.get("run_id"),
+        "langfuse_trace_id": compute_trace_id(exp_id) if exp_id else None,
+        "langfuse_session_id": thread_id,
         "raw_status": state.get("status") or live.get("status"),
         "stage": _map_workflow_stage(state, pending, live),
         "current_node": workflow.get("current_node") or (trace[-1] if trace else None),
@@ -350,6 +352,8 @@ def get_experiment_logs(thread_id: str) -> dict[str, Any]:
     return {
         "thread_id": snap["thread_id"],
         "experiment_id": snap["experiment_id"],
+        "langfuse_trace_id": snap.get("langfuse_trace_id"),
+        "langfuse_session_id": snap.get("langfuse_session_id"),
         "stage": snap["stage"],
         "current_node": snap["current_node"],
         "workflow": snap.get("workflow"),

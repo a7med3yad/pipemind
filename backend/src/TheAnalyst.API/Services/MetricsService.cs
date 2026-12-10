@@ -13,10 +13,11 @@ public sealed class MetricsService : IMetricsService
     private readonly IAiServiceClient _ai;
     private readonly IFileStorageService _storage;
     private readonly ILogger<MetricsService> _log;
+    private readonly IMlReportService? _mlReports;
 
-    public MetricsService(AppDbContext db, IAiServiceClient ai, IFileStorageService storage, ILogger<MetricsService> log)
+    public MetricsService(AppDbContext db, IAiServiceClient ai, IFileStorageService storage, ILogger<MetricsService> log, IMlReportService? mlReports = null)
     {
-        _db = db; _ai = ai; _storage = storage; _log = log;
+        _db = db; _ai = ai; _storage = storage; _log = log; _mlReports = mlReports;
     }
 
     public async Task<string> CalculateMetricsAsync(Guid ownerId, Guid datasetId, string requestJson, CancellationToken ct, bool persist = true)
@@ -49,6 +50,7 @@ public sealed class MetricsService : IMetricsService
             job.CompletedAt = DateTime.UtcNow;
             job.Result = metricsJson;
             await _db.SaveChangesAsync(ct);
+            await TryEnqueueReportAsync(job, ownerId, dataset.Name, null, ct);
             return metricsJson;
         }
         catch (OperationCanceledException) { throw; }
@@ -59,6 +61,7 @@ public sealed class MetricsService : IMetricsService
             job.CompletedAt = DateTime.UtcNow;
             job.ErrorMessage = ex.Message;
             await _db.SaveChangesAsync(ct);
+            await TryEnqueueReportAsync(job, ownerId, dataset.Name, null, ct);
             throw;
         }
     }
@@ -95,6 +98,7 @@ public sealed class MetricsService : IMetricsService
             job.CompletedAt = DateTime.UtcNow;
             job.Result = anomaliesJson;
             await _db.SaveChangesAsync(ct);
+            await TryEnqueueReportAsync(job, ownerId, dataset.Name, null, ct);
             return anomaliesJson;
         }
         catch (OperationCanceledException) { throw; }
@@ -105,6 +109,7 @@ public sealed class MetricsService : IMetricsService
             job.CompletedAt = DateTime.UtcNow;
             job.ErrorMessage = ex.Message;
             await _db.SaveChangesAsync(ct);
+            await TryEnqueueReportAsync(job, ownerId, dataset.Name, null, ct);
             throw;
         }
     }
@@ -120,9 +125,14 @@ public sealed class MetricsService : IMetricsService
     {
         var dataset = await GetReadyDatasetAsync(ownerId, datasetId, ct);
 
+        var execSeed = $"analysis-{Guid.NewGuid():N}";
+        var traceId = MlReportService.ComputeLangfuseTraceId(execSeed);
+
         // Build context from persisted profile/metrics/anomalies
         var context = new
         {
+            execution_id = execSeed,
+            session_id = datasetId.ToString("N"),
             question,
             profile_data = dataset.ProfileJson is not null ? JsonSerializer.Deserialize<JsonElement>(dataset.ProfileJson) : (JsonElement?)null,
             metrics_results = dataset.MetricsJson is not null ? JsonSerializer.Deserialize<JsonElement>(dataset.MetricsJson) : (JsonElement?)null,
@@ -134,7 +144,51 @@ public sealed class MetricsService : IMetricsService
         };
 
         var contextJson = JsonSerializer.Serialize(context);
-        return await _ai.AnalyzeAsync(contextJson, ct);
+        var job = new ProcessingJob
+        {
+            DatasetId = datasetId,
+            JobType = ProcessingJobType.Analysis,
+            Status = ProcessingJobStatus.Running,
+            StartedAt = DateTime.UtcNow,
+            Parameters = JsonSerializer.Serialize(new { question }),
+            CorrelationId = datasetId.ToString("N")
+        };
+        _db.ProcessingJobs.Add(job);
+        await _db.SaveChangesAsync(ct);
+
+        try
+        {
+            var result = await _ai.AnalyzeAsync(contextJson, ct);
+            job.Status = ProcessingJobStatus.Completed;
+            job.CompletedAt = DateTime.UtcNow;
+            job.Result = result;
+            await _db.SaveChangesAsync(ct);
+            await TryEnqueueReportAsync(job, ownerId, dataset.Name, traceId, ct);
+            return result;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            job.Status = ProcessingJobStatus.Failed;
+            job.CompletedAt = DateTime.UtcNow;
+            job.ErrorMessage = ex.Message;
+            await _db.SaveChangesAsync(ct);
+            await TryEnqueueReportAsync(job, ownerId, dataset.Name, traceId, ct);
+            throw;
+        }
+    }
+
+    private async Task TryEnqueueReportAsync(ProcessingJob job, Guid ownerId, string datasetName, string? traceId, CancellationToken ct)
+    {
+        if (_mlReports is null) return;
+        try
+        {
+            await _mlReports.EnqueueForProcessingJobAsync(job, ownerId, datasetName, traceId, ct);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Failed to enqueue ML execution report for ProcessingJob {JobId}", job.Id);
+        }
     }
 
     public async Task<object?> GetInsightsAsync(Guid ownerId, Guid datasetId, CancellationToken ct)

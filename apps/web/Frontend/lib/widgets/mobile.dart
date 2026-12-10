@@ -167,6 +167,7 @@ class MobileTabBar extends StatelessWidget {
       AppRoute.upload || AppRoute.profile || AppRoute.dashboard || AppRoute.copilot || AppRoute.reports => 1,
       AppRoute.experiments => 2,
       AppRoute.models => 3,
+      AppRoute.observabilityOverview || AppRoute.infrastructureMonitoring || AppRoute.mlReports || AppRoute.serviceHealth => 4,
       AppRoute.settings => 4,
     };
     const targets = [

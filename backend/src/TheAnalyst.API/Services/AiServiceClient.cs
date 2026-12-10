@@ -209,6 +209,22 @@ public sealed class AiServiceClient : IAiServiceClient
         return await PostAndReadAsync($"/api/v1/automl/experiments/{Uri.EscapeDataString(threadId)}/validate-artifact", content, ct);
     }
 
+    // ── Langfuse Observability & Unified Execution Reports ──
+    public Task<string> GetLangfuseStatusAsync(CancellationToken ct) =>
+        GetAndReadAsync("/api/v1/observability/langfuse/status", ct);
+
+    public Task<string> GetLangfuseTraceAsync(string traceId, string? sessionId, CancellationToken ct)
+    {
+        var qs = string.IsNullOrWhiteSpace(sessionId) ? "" : $"?session_id={Uri.EscapeDataString(sessionId)}";
+        return GetAndReadAsync($"/api/v1/observability/langfuse/traces/{Uri.EscapeDataString(traceId)}{qs}", ct);
+    }
+
+    public async Task<string> RenderExecutionReportAsync(string payloadJson, CancellationToken ct)
+    {
+        using var content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+        return await PostAndReadAsync("/api/v1/reports/execution/render", content, ct);
+    }
+
     // ── Helpers ──
     internal static string ReadAnswer(string body)
     {

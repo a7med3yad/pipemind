@@ -22,6 +22,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<Experiment> Experiments => Set<Experiment>();
     public DbSet<MlModel> MlModels => Set<MlModel>();
+    public DbSet<MlExecutionReport> MlExecutionReports => Set<MlExecutionReport>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -206,6 +207,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid
             e.HasKey(ar => ar.Id);
             e.Property(ar => ar.Status).HasConversion<string>().HasMaxLength(20);
             e.Property(ar => ar.ErrorMessage).HasMaxLength(4000);
+            e.Property(ar => ar.LangfuseTraceId).HasMaxLength(128);
+            e.Property(ar => ar.LangfuseSessionId).HasMaxLength(128);
 
             e.HasIndex(ar => ar.ConversationId);
 
@@ -266,6 +269,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid
             e.Property(ex => ex.LeaseOwner).HasMaxLength(128);
             e.Property(ex => ex.ArtifactStorageKey).HasMaxLength(500);
             e.Property(ex => ex.ReportPdfStorageKey).HasMaxLength(500);
+            e.Property(ex => ex.LangfuseTraceId).HasMaxLength(128);
+            e.Property(ex => ex.LangfuseSessionId).HasMaxLength(128);
 
             e.HasIndex(ex => ex.ThreadId).IsUnique();
             e.HasIndex(ex => ex.OwnerId);
@@ -311,6 +316,57 @@ public class AppDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid
              .WithMany()
              .HasForeignKey(m => m.OwnerId)
              .OnDelete(DeleteBehavior.NoAction);
+        });
+
+        // ── MlExecutionReport ──
+        b.Entity<MlExecutionReport>(e =>
+        {
+            e.HasKey(r => r.Id);
+            e.Property(r => r.ReportName).HasMaxLength(300).IsRequired();
+            e.Property(r => r.ServiceType).HasMaxLength(60).IsRequired();
+            e.Property(r => r.ExecutionId).HasMaxLength(128).IsRequired();
+            e.Property(r => r.ExecutionStatus).HasMaxLength(40).IsRequired();
+            e.Property(r => r.LangfuseTraceId).HasMaxLength(128);
+            e.Property(r => r.LangfuseSessionId).HasMaxLength(128);
+            e.Property(r => r.LangfuseTraceStatus).HasMaxLength(40);
+            e.Property(r => r.Status).HasConversion<string>().HasMaxLength(30);
+            e.Property(r => r.PrimaryFormat).HasMaxLength(20);
+            e.Property(r => r.AvailableFormats).HasMaxLength(80);
+            e.Property(r => r.PdfStorageKey).HasMaxLength(500);
+            e.Property(r => r.MarkdownStorageKey).HasMaxLength(500);
+            e.Property(r => r.ErrorMessage).HasMaxLength(2000);
+            e.Property(r => r.LeaseOwner).HasMaxLength(128);
+
+            e.HasIndex(r => new { r.OwnerId, r.ServiceType, r.ExecutionId }).IsUnique();
+            e.HasIndex(r => new { r.OwnerId, r.CreatedAt });
+            e.HasIndex(r => r.Status);
+            e.HasIndex(r => new { r.PendingGeneration, r.LeaseExpiresAt, r.NextRetryAt });
+            e.HasIndex(r => r.LangfuseTraceId);
+
+            e.HasOne(r => r.Owner)
+             .WithMany()
+             .HasForeignKey(r => r.OwnerId)
+             .OnDelete(DeleteBehavior.Cascade);
+
+            e.HasOne(r => r.Experiment)
+             .WithMany()
+             .HasForeignKey(r => r.ExperimentId)
+             .OnDelete(DeleteBehavior.SetNull);
+
+            e.HasOne(r => r.AgentRun)
+             .WithMany()
+             .HasForeignKey(r => r.AgentRunId)
+             .OnDelete(DeleteBehavior.SetNull);
+
+            e.HasOne(r => r.ProcessingJob)
+             .WithMany()
+             .HasForeignKey(r => r.ProcessingJobId)
+             .OnDelete(DeleteBehavior.SetNull);
+
+            e.HasOne(r => r.Dataset)
+             .WithMany()
+             .HasForeignKey(r => r.DatasetId)
+             .OnDelete(DeleteBehavior.SetNull);
         });
     }
 

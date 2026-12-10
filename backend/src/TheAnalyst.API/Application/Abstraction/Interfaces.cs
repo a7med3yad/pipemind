@@ -45,6 +45,9 @@ public interface IAiServiceClient
     Task<(byte[] Bytes, string ContentType, string FileName)> DownloadAutoMlArtifactAsync(string threadId, string artifactKind, CancellationToken ct);
     Task<string> PredictAutoMlAsync(string threadId, string requestJson, CancellationToken ct);
     Task<string> ValidateAutoMlArtifactAsync(string threadId, CancellationToken ct);
+    Task<string> GetLangfuseStatusAsync(CancellationToken ct);
+    Task<string> GetLangfuseTraceAsync(string traceId, string? sessionId, CancellationToken ct);
+    Task<string> RenderExecutionReportAsync(string payloadJson, CancellationToken ct);
 }
 
 public interface IDatasetService

@@ -8,11 +8,13 @@ import logging
 from pathlib import Path
 import re
 import tempfile
+import time
 from typing import Any
 
 from agents.reporting.md_to_pdf import md_to_pdf
 from config.settings import settings
 from services.llm.factory import create_chat_model
+from services.tracking.tracing import Tracer, compute_trace_id, extract_usage, llm_callbacks
 
 log = logging.getLogger(__name__)
 _CTX_MARKER = "\n\n---\n[PipeMind calculated results]\n"
@@ -114,9 +116,21 @@ def _build_evidence_summary(context: dict[str, Any]) -> tuple[str, list[str]]:
     return "\n".join(lines) if lines else "No stored dataset evidence is currently available.", citations
 
 
+def _resolve_model_name(llm: Any) -> str | None:
+    for attr in ("model_name", "model", "deployment_name"):
+        val = getattr(llm, attr, None)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
 def answer_analysis(context: dict[str, Any]) -> dict[str, Any]:
     """Answer an analytical question grounded strictly in stored evidence."""
+    started = time.perf_counter()
     question = str(context.get("question") or "Summarize the dataset findings.").strip()
+    execution_id = str(context.get("execution_id") or f"analysis-{compute_trace_id(question)[:12]}")
+    session_id = str(context.get("session_id") or execution_id)
+    tracer = Tracer(experiment_id=execution_id, run_id=execution_id, session_id=session_id)
     evidence, citations = _build_evidence_summary(context)
 
     try:
@@ -127,31 +141,58 @@ def answer_analysis(context: dict[str, Any]) -> dict[str, Any]:
 
     if llm is not None:
         try:
-            prompt = (
-                "You are a concise, factual data analyst for PipeMind.\n"
-                "Answer ONLY from the provided dataset evidence below. Do NOT invent metrics, percentages, "
-                "or correlations not present in the evidence. Format clearly using Markdown bullets or tables.\n\n"
-                f"Evidence:\n{evidence}\n\n"
-                f"Question: {question}"
-            )
-            msg = llm.invoke(prompt)
-            content = str(getattr(msg, "content", msg) or "").strip()
-            if content:
-                return {"answer": content, "citations": citations, "is_partial": False}
+            with tracer.span("ai_analysis", kind="agent", input={"question": question}) as span:
+                prompt = (
+                    "You are a concise, factual data analyst for PipeMind.\n"
+                    "Answer ONLY from the provided dataset evidence below. Do NOT invent metrics, percentages, "
+                    "or correlations not present in the evidence. Format clearly using Markdown bullets or tables.\n\n"
+                    f"Evidence:\n{evidence}\n\n"
+                    f"Question: {question}"
+                )
+                msg = llm.invoke(prompt, **llm_callbacks("ai_analysis"))
+                content = str(getattr(msg, "content", msg) or "").strip()
+                usage = extract_usage(msg)
+                model_name = _resolve_model_name(llm)
+                span.update(output={"length": len(content)}, model=model_name, usage=usage)
+                tracer.flush()
+                if content:
+                    return {
+                        "answer": content,
+                        "citations": citations,
+                        "is_partial": False,
+                        "trace_id": tracer.trace_id,
+                        "session_id": tracer.session_id,
+                        "model": model_name,
+                        "usage": usage,
+                        "latency_ms": round((time.perf_counter() - started) * 1000.0, 2),
+                    }
         except Exception as exc:
             log.warning("LLM invocation failed in answer_analysis; returning deterministic summary: %s", exc)
+        finally:
+            tracer.flush()
 
     answer = (
         f"### Evidence Summary for `{question}`\n\n{evidence}"
         "\n\n> Configure an LLM provider key in `.env` for natural-language narrative synthesis."
     )
-    return {"answer": answer, "citations": citations, "is_partial": True}
+    return {
+        "answer": answer,
+        "citations": citations,
+        "is_partial": True,
+        "trace_id": tracer.trace_id,
+        "session_id": tracer.session_id,
+        "latency_ms": round((time.perf_counter() - started) * 1000.0, 2),
+    }
 
 
 def answer_chat(payload: dict[str, Any]) -> dict[str, Any]:
     """Handle /api/v1/ai/chat payload returning {'response': str} matching AiServiceClient.ReadAnswer."""
+    started = time.perf_counter()
     messages = payload.get("messages") or []
     ds_ctx = payload.get("dataset_context") or {}
+    execution_id = str(payload.get("execution_id") or payload.get("run_id") or f"chat-{int(time.time() * 1000)}")
+    session_id = str(payload.get("session_id") or payload.get("conversation_id") or execution_id)
+    tracer = Tracer(experiment_id=execution_id, run_id=execution_id, session_id=session_id)
     evidence, _ = _build_evidence_summary(ds_ctx if isinstance(ds_ctx, dict) else {})
     try:
         llm = _pick_llm()
@@ -161,26 +202,47 @@ def answer_chat(payload: dict[str, Any]) -> dict[str, Any]:
 
     if llm is not None:
         try:
-            prompt = _format_chat_prompt(messages if isinstance(messages, list) else [], evidence)
-            msg = llm.invoke(prompt)
-            content = str(getattr(msg, "content", msg) or "").strip()
-            if content:
-                return {"response": content}
+            with tracer.span("chatbot_response", kind="agent", input={"message_count": len(messages) if isinstance(messages, list) else 0}) as span:
+                prompt = _format_chat_prompt(messages if isinstance(messages, list) else [], evidence)
+                msg = llm.invoke(prompt, **llm_callbacks("chatbot_response"))
+                content = str(getattr(msg, "content", msg) or "").strip()
+                usage = extract_usage(msg)
+                model_name = _resolve_model_name(llm)
+                span.update(output={"length": len(content)}, model=model_name, usage=usage)
+                tracer.flush()
+                if content:
+                    return {
+                        "response": content,
+                        "trace_id": tracer.trace_id,
+                        "session_id": tracer.session_id,
+                        "model": model_name,
+                        "usage": usage,
+                        "latency_ms": round((time.perf_counter() - started) * 1000.0, 2),
+                    }
         except Exception as exc:
             log.warning("LLM invocation failed in answer_chat: %s", exc)
+        finally:
+            tracer.flush()
 
     return {
         "response": (
             f"### Stored Dataset Evidence\n\n{evidence}\n\n"
             "> Note: Configure an LLM API key to enable conversational synthesis."
-        )
+        ),
+        "trace_id": tracer.trace_id,
+        "session_id": tracer.session_id,
+        "latency_ms": round((time.perf_counter() - started) * 1000.0, 2),
     }
 
 
 def stream_chat(payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """Yield incremental {'delta': str} chunks followed by {'done': True, 'response': str}."""
+    started = time.perf_counter()
     messages = payload.get("messages") or []
     ds_ctx = payload.get("dataset_context") or {}
+    execution_id = str(payload.get("execution_id") or payload.get("run_id") or f"chat-{int(time.time() * 1000)}")
+    session_id = str(payload.get("session_id") or payload.get("conversation_id") or execution_id)
+    tracer = Tracer(experiment_id=execution_id, run_id=execution_id, session_id=session_id)
     evidence, _ = _build_evidence_summary(ds_ctx if isinstance(ds_ctx, dict) else {})
     try:
         llm = _pick_llm()
@@ -190,19 +252,32 @@ def stream_chat(payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
     if llm is not None:
         try:
-            prompt = _format_chat_prompt(messages if isinstance(messages, list) else [], evidence)
-            parts: list[str] = []
-            for chunk in llm.stream(prompt):
-                delta = str(getattr(chunk, "content", chunk) or "")
-                if delta:
-                    parts.append(delta)
-                    yield {"delta": delta}
-            full = "".join(parts).strip()
-            if full:
-                yield {"done": True, "response": full}
-                return
+            with tracer.span("chatbot_stream", kind="agent", input={"message_count": len(messages) if isinstance(messages, list) else 0}) as span:
+                prompt = _format_chat_prompt(messages if isinstance(messages, list) else [], evidence)
+                parts: list[str] = []
+                model_name = _resolve_model_name(llm)
+                for chunk in llm.stream(prompt, **llm_callbacks("chatbot_stream")):
+                    delta = str(getattr(chunk, "content", chunk) or "")
+                    if delta:
+                        parts.append(delta)
+                        yield {"delta": delta}
+                full = "".join(parts).strip()
+                span.update(output={"length": len(full)}, model=model_name)
+                tracer.flush()
+                if full:
+                    yield {
+                        "done": True,
+                        "response": full,
+                        "trace_id": tracer.trace_id,
+                        "session_id": tracer.session_id,
+                        "model": model_name,
+                        "latency_ms": round((time.perf_counter() - started) * 1000.0, 2),
+                    }
+                    return
         except Exception as exc:
             log.warning("LLM streaming failed in stream_chat; falling back: %s", exc)
+        finally:
+            tracer.flush()
 
     fallback = (
         f"### Stored Dataset Evidence\n\n{evidence}\n\n"
@@ -211,7 +286,13 @@ def stream_chat(payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
     step = 48
     for idx in range(0, len(fallback), step):
         yield {"delta": fallback[idx : idx + step]}
-    yield {"done": True, "response": fallback}
+    yield {
+        "done": True,
+        "response": fallback,
+        "trace_id": tracer.trace_id,
+        "session_id": tracer.session_id,
+        "latency_ms": round((time.perf_counter() - started) * 1000.0, 2),
+    }
 
 
 def render_html_to_pdf_bytes(html: str) -> bytes:

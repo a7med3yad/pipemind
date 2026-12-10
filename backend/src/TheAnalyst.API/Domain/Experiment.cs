@@ -34,6 +34,8 @@ public class Experiment : BaseEntity
     public int MaxRetries { get; set; } = 2;
     public string? ArtifactStorageKey { get; set; }
     public string? ReportPdfStorageKey { get; set; }
+    public string? LangfuseTraceId { get; set; }
+    public string? LangfuseSessionId { get; set; }
 
     public DateTime? StartedAt { get; set; }
     public DateTime? CompletedAt { get; set; }

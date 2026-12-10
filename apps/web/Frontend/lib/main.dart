@@ -8,9 +8,13 @@ import 'screens/copilot_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/experiments_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/infrastructure_monitoring_screen.dart';
+import 'screens/ml_reports_screen.dart';
 import 'screens/models_screen.dart';
+import 'screens/observability_overview_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/reports_screen.dart';
+import 'screens/service_health_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/sign_in_screen.dart';
 import 'screens/upload_screen.dart';
@@ -73,6 +77,10 @@ class _RootState extends State<_Root> {
       AppRoute.models => const ModelsScreen(),
       AppRoute.copilot => const CopilotScreen(),
       AppRoute.reports => const ReportsScreen(),
+      AppRoute.observabilityOverview => const ObservabilityOverviewScreen(),
+      AppRoute.infrastructureMonitoring => const InfrastructureMonitoringScreen(),
+      AppRoute.mlReports => const MlReportsScreen(),
+      AppRoute.serviceHealth => const ServiceHealthScreen(),
       AppRoute.settings => const SettingsScreen(),
     };
     return AnimatedSwitcher(duration: const Duration(milliseconds: 150), child: KeyedSubtree(key: ValueKey(s.route), child: page));
