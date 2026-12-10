@@ -5,15 +5,17 @@ import '../core/app_state.dart';
 import '../core/theme.dart';
 import 'common.dart';
 
-/// Phone layout from the design's "Mobile" page (390×844 artboards).
-/// Below this width every screen switches to its mobile body.
 const mobileBreakpoint = 700.0;
+const tabletBreakpoint = 1100.0;
 
 bool isMobileLayout(BuildContext context) => MediaQuery.sizeOf(context).width < mobileBreakpoint;
+bool isTabletLayout(BuildContext context) {
+  final w = MediaQuery.sizeOf(context).width;
+  return w >= mobileBreakpoint && w < tabletBreakpoint;
+}
 
 enum MobileLeading { none, back, close }
 
-/// What a screen shows in the phone layout. Passed to [AppShell].
 class MobileChrome {
   const MobileChrome({
     this.title,
@@ -36,19 +38,11 @@ class MobileChrome {
   final MobileLeading leading;
   final VoidCallback? onLeading;
   final List<Widget> actions;
-
-  /// Replaces the standard title header (Home uses its own greeting header).
   final Widget? header;
-
-  /// Workflow step 1–4, drawn as a segmented progress bar under the header.
   final int? step;
   final String? stepLabel;
-
-  /// Fixed content under the header (dashboard tabs, Copilot context).
   final Widget? below;
   final Widget body;
-
-  /// Sticky action area above the bottom edge ("Check data quality").
   final Widget? bottomBar;
   final bool tabBar;
   final bool scroll;
@@ -65,23 +59,15 @@ class MobileScaffold extends StatelessWidget {
     return Scaffold(
       backgroundColor: z.bg,
       body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        RedChrome(
-          child: Builder(builder: (context) {
-            final hz = context.z;
-            return Container(
-              color: hz.onRed ? hz.surface : z.bg,
-              child: SafeArea(
-                bottom: false,
-                child: c.header ?? _TitleHeader(chrome: c),
-              ),
-            );
-          }),
+        Container(
+          decoration: BoxDecoration(color: z.surface, border: Border(bottom: BorderSide(color: z.border))),
+          child: SafeArea(bottom: false, child: c.header ?? _TitleHeader(chrome: c)),
         ),
         if (c.step != null) MobileStepBar(step: c.step!, label: c.stepLabel ?? ''),
         if (c.below != null) c.below!,
         Expanded(
           child: c.scroll
-              ? SingleChildScrollView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), child: c.body)
+              ? SingleChildScrollView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), child: c.body)
               : c.body,
         ),
         if (c.bottomBar != null)
@@ -90,7 +76,7 @@ class MobileScaffold extends StatelessWidget {
             decoration: BoxDecoration(color: z.surface, border: Border(top: BorderSide(color: z.border))),
             child: c.bottomBar,
           ),
-        if (c.tabBar) const RedChrome(child: MobileTabBar()),
+        if (c.tabBar) const MobileTabBar(),
       ]),
     );
   }
@@ -105,18 +91,18 @@ class _TitleHeader extends StatelessWidget {
     final z = context.z;
     final c = chrome;
     return Padding(
-      padding: EdgeInsets.fromLTRB(c.leading == MobileLeading.none ? 16 : 6, 14, 16, 10),
+      padding: EdgeInsets.fromLTRB(c.leading == MobileLeading.none ? 16 : 6, 12, 16, 10),
       child: Row(children: [
         if (c.leading != MobileLeading.none)
           IconButton(
             onPressed: c.onLeading,
             tooltip: c.leading == MobileLeading.back ? 'Back' : 'Close',
-            icon: Icon(c.leading == MobileLeading.back ? Icons.chevron_left_rounded : Icons.close_rounded, color: z.text, size: 28),
+            icon: Icon(c.leading == MobileLeading.back ? Icons.arrow_back_rounded : Icons.close_rounded, color: z.text, size: 24),
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
           ),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            Text(c.title ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: heading(22, color: z.text)),
+            Text(c.title ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: heading(20, color: z.text)),
             if (c.subtitle != null) ...[
               const SizedBox(height: 1),
               Text(c.subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: z.textMuted, fontSize: 12)),
@@ -129,7 +115,6 @@ class _TitleHeader extends StatelessWidget {
   }
 }
 
-/// "Step 2 of 4 · Profile & quality" with four progress segments.
 class MobileStepBar extends StatelessWidget {
   const MobileStepBar({super.key, required this.step, required this.label});
   final int step;
@@ -140,18 +125,18 @@ class MobileStepBar extends StatelessWidget {
     final z = context.z;
     return Container(
       color: z.bg,
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        MobileProgress(done: step, total: 4),
-        const SizedBox(height: 8),
-        Text('Step $step of 4 · $label', style: TextStyle(color: z.textMuted, fontSize: 12)),
+        MobileProgress(done: step, total: 3),
+        const SizedBox(height: 6),
+        Text('Step $step of 3 · $label', style: TextStyle(color: z.textMuted, fontSize: 12)),
       ]),
     );
   }
 }
 
 class MobileProgress extends StatelessWidget {
-  const MobileProgress({super.key, required this.done, this.total = 4});
+  const MobileProgress({super.key, required this.done, this.total = 3});
   final int done;
   final int total;
 
@@ -169,7 +154,7 @@ class MobileProgress extends StatelessWidget {
   }
 }
 
-/// Bottom navigation for the workspace.
+/// Official Material 3 NavigationBar for compact viewports.
 class MobileTabBar extends StatelessWidget {
   const MobileTabBar({super.key});
 
@@ -177,44 +162,101 @@ class MobileTabBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final z = context.z;
-    Widget item(IconData icon, String label, AppRoute route, bool active) => Expanded(
-          child: Semantics(
-            button: true,
-            selected: active,
-            label: label,
-            child: InkWell(
-              onTap: () => s.go(route),
-              child: Padding(
-                padding: const EdgeInsets.only(top: 8, bottom: 4),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                    decoration: BoxDecoration(color: active && z.onRed ? z.brandSoft : Colors.transparent, borderRadius: BorderRadius.circular(999)),
-                    child: Icon(icon, size: 23, color: active ? z.link : z.textFaint),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(label, style: TextStyle(color: active ? z.link : z.textFaint, fontSize: 11, fontWeight: active ? FontWeight.w700 : FontWeight.w500)),
-                ]),
-              ),
-            ),
-          ),
-        );
-    final r = s.route;
+    final idx = switch (s.route) {
+      AppRoute.experiments => 0,
+      AppRoute.models => 1,
+      AppRoute.copilot => 2,
+      AppRoute.upload || AppRoute.profile => 3,
+      AppRoute.home || AppRoute.dashboard || AppRoute.reports || AppRoute.settings => 4,
+    };
+    const targets = [
+      AppRoute.experiments,
+      AppRoute.models,
+      AppRoute.copilot,
+      AppRoute.upload,
+      AppRoute.settings,
+    ];
     return Container(
-      decoration: BoxDecoration(color: z.bg, border: Border(top: BorderSide(color: z.sidebarBorder))),
-      padding: EdgeInsets.only(bottom: 8 + MediaQuery.paddingOf(context).bottom),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        item(Icons.science_outlined, 'AutoML', AppRoute.automl, r == AppRoute.automl),
-        item(Icons.model_training_outlined, 'Models', AppRoute.models, r == AppRoute.models),
-        item(Icons.forum_outlined, 'Chat', AppRoute.copilot, r == AppRoute.copilot),
-        item(Icons.storage_outlined, 'Datasets', AppRoute.datasets, r == AppRoute.datasets || r == AppRoute.profile || r == AppRoute.upload),
-        item(Icons.menu_rounded, 'More', AppRoute.settings, r == AppRoute.settings || r == AppRoute.reports),
+      decoration: BoxDecoration(border: Border(top: BorderSide(color: z.border))),
+      child: NavigationBar(
+        selectedIndex: idx,
+        onDestinationSelected: (i) {
+          if (i == 4) {
+            _openMoreSheet(context, s);
+          } else {
+            s.go(targets[i]);
+          }
+        },
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.science_outlined), selectedIcon: Icon(Icons.science_rounded), label: 'AutoML'),
+          NavigationDestination(icon: Icon(Icons.model_training_outlined), selectedIcon: Icon(Icons.model_training_rounded), label: 'Models'),
+          NavigationDestination(icon: Icon(Icons.forum_outlined), selectedIcon: Icon(Icons.forum_rounded), label: 'Chat'),
+          NavigationDestination(icon: Icon(Icons.folder_outlined), selectedIcon: Icon(Icons.folder_rounded), label: 'Datasets'),
+          NavigationDestination(icon: Icon(Icons.apps_outlined), selectedIcon: Icon(Icons.apps_rounded), label: 'More'),
+        ],
+      ),
+    );
+  }
+
+  void _openMoreSheet(BuildContext context, AppState s) {
+    showMobileSheet(
+      context,
+      title: 'Workspace destinations',
+      builder: (ctx) => Column(children: [
+        MobileListRow(
+          divider: false,
+          leading: Icon(Icons.dashboard_outlined, color: ctx.z.textSecondary),
+          title: 'Overview',
+          chevron: true,
+          onTap: () {
+            Navigator.pop(ctx);
+            s.go(AppRoute.home);
+          },
+        ),
+        MobileListRow(
+          leading: Icon(Icons.fact_check_outlined, color: ctx.z.textSecondary),
+          title: 'Profiling & Cleaning',
+          subtitle: s.currentDataset?.originalFileName ?? 'Inspect quality and clean rows',
+          chevron: true,
+          onTap: () {
+            Navigator.pop(ctx);
+            s.go(AppRoute.profile);
+          },
+        ),
+        MobileListRow(
+          leading: Icon(Icons.analytics_outlined, color: ctx.z.textSecondary),
+          title: 'Exploratory Analysis',
+          chevron: true,
+          onTap: () {
+            Navigator.pop(ctx);
+            s.go(AppRoute.dashboard);
+          },
+        ),
+        MobileListRow(
+          leading: Icon(Icons.description_outlined, color: ctx.z.textSecondary),
+          title: 'Reports',
+          subtitle: '${s.reports.length} generated report(s)',
+          chevron: true,
+          onTap: () {
+            Navigator.pop(ctx);
+            s.go(AppRoute.reports);
+          },
+        ),
+        MobileListRow(
+          leading: Icon(Icons.settings_outlined, color: ctx.z.textSecondary),
+          title: 'Settings & Profile',
+          subtitle: s.user?.email,
+          chevron: true,
+          onTap: () {
+            Navigator.pop(ctx);
+            s.go(AppRoute.settings);
+          },
+        ),
       ]),
     );
   }
 }
 
-/// Round 44px icon button used in mobile headers.
 class MobileIconButton extends StatelessWidget {
   const MobileIconButton({super.key, required this.icon, required this.label, this.onPressed, this.badge = false});
   final IconData icon;
@@ -237,11 +279,11 @@ class MobileIconButton extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: onPressed,
             child: SizedBox(
-              width: 44,
-              height: 44,
+              width: 42,
+              height: 42,
               child: Stack(alignment: Alignment.center, children: [
                 Icon(icon, size: 20, color: onPressed == null ? z.textFaint : z.text),
-                if (badge) Positioned(top: 10, right: 11, child: Container(width: 8, height: 8, decoration: BoxDecoration(color: z.link, shape: BoxShape.circle))),
+                if (badge) Positioned(top: 9, right: 10, child: Container(width: 8, height: 8, decoration: BoxDecoration(color: z.warnFg, shape: BoxShape.circle))),
               ]),
             ),
           ),
@@ -251,7 +293,6 @@ class MobileIconButton extends StatelessWidget {
   }
 }
 
-/// Section title with an optional link on the right ("Recent sessions · See all").
 class MobileSectionTitle extends StatelessWidget {
   const MobileSectionTitle(this.title, {super.key, this.action, this.onAction, this.size = 16});
   final String title;
@@ -269,7 +310,6 @@ class MobileSectionTitle extends StatelessWidget {
   }
 }
 
-/// White/dark card with the mobile 16px radius.
 class MobileCard extends StatelessWidget {
   const MobileCard({super.key, required this.child, this.padding = const EdgeInsets.all(14), this.color, this.borderColor, this.onTap});
   final Widget child;
@@ -283,14 +323,13 @@ class MobileCard extends StatelessWidget {
     final z = context.z;
     return Material(
       color: color ?? z.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: borderColor ?? z.border, width: borderColor == null ? 1 : 1.5)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(ZRadii.lg), side: BorderSide(color: borderColor ?? z.border, width: borderColor == null ? 1 : 1.5)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(onTap: onTap, child: Padding(padding: padding, child: child)),
     );
   }
 }
 
-/// KPI tile for the two-column mobile grids.
 class MobileKpiTile extends StatelessWidget {
   const MobileKpiTile({super.key, required this.label, required this.value, this.delta, this.deltaUp, this.caption});
   final String label;
@@ -312,7 +351,7 @@ class MobileKpiTile extends StatelessWidget {
         if (delta != null)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(color: good ? z.successBg : z.errorBg, borderRadius: BorderRadius.circular(6)),
+            decoration: BoxDecoration(color: good ? z.successBg : z.errorBg, borderRadius: BorderRadius.circular(ZRadii.xs)),
             child: Text(delta!, style: TextStyle(color: good ? z.successFg : z.errorFg, fontSize: 11, fontWeight: FontWeight.w700)),
           )
         else
@@ -322,7 +361,6 @@ class MobileKpiTile extends StatelessWidget {
   }
 }
 
-/// Two-column grid of equal-width children.
 class MobileGrid extends StatelessWidget {
   const MobileGrid({super.key, required this.children, this.gap = 10});
   final List<Widget> children;
@@ -344,7 +382,6 @@ class MobileGrid extends StatelessWidget {
   }
 }
 
-/// One row of a mobile list: optional dot, two lines of text, trailing pill, chevron.
 class MobileListRow extends StatelessWidget {
   const MobileListRow({super.key, required this.title, this.subtitle, this.dot, this.leading, this.trailing, this.onTap, this.chevron = false, this.divider = true});
   final String title;
@@ -362,9 +399,9 @@ class MobileListRow extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       child: Container(
-        constraints: const BoxConstraints(minHeight: 60),
+        constraints: const BoxConstraints(minHeight: 58),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        decoration: BoxDecoration(border: divider ? Border(top: BorderSide(color: z.sidebarBorder == z.border ? z.border : z.sidebarBorder)) : null),
+        decoration: BoxDecoration(border: divider ? Border(top: BorderSide(color: z.border)) : null),
         child: Row(children: [
           if (dot != null) ...[Container(width: 8, height: 8, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)), const SizedBox(width: 12)],
           if (leading != null) ...[leading!, const SizedBox(width: 12)],
@@ -385,7 +422,6 @@ class MobileListRow extends StatelessWidget {
   }
 }
 
-/// A card holding a titled list of [MobileListRow]s.
 class MobileListCard extends StatelessWidget {
   const MobileListCard({super.key, required this.title, this.action, this.onAction, required this.rows, this.trailing});
   final String title;
@@ -398,7 +434,7 @@ class MobileListCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final z = context.z;
     return Container(
-      decoration: BoxDecoration(color: z.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: z.border)),
+      decoration: BoxDecoration(color: z.surface, borderRadius: BorderRadius.circular(ZRadii.lg), border: Border.all(color: z.border)),
       clipBehavior: Clip.antiAlias,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Padding(
@@ -415,78 +451,19 @@ class MobileListCard extends StatelessWidget {
   }
 }
 
-/// Segmented control ("Sales | HR | Marketing").
-class MobileSegmented<T> extends StatelessWidget {
-  const MobileSegmented({super.key, required this.items, required this.selected, required this.label, required this.onSelect, this.dots, this.strongSelected = true});
-  final List<T> items;
-  final T selected;
-  final String Function(T) label;
-  final ValueChanged<T> onSelect;
-  final Color Function(T)? dots;
-
-  /// True: selected segment is brand red (Upload). False: subtle grey (dashboard tabs).
-  final bool strongSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final z = context.z;
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(color: z.surface2, borderRadius: BorderRadius.circular(12), border: Border.all(color: z.border)),
-      child: Row(children: [
-        for (final i in items)
-          Expanded(
-            child: Semantics(
-              button: true,
-              selected: i == selected,
-              child: Material(
-                color: i == selected ? (strongSelected ? z.brand : z.surface) : Colors.transparent,
-                borderRadius: BorderRadius.circular(9),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(9),
-                  onTap: () => onSelect(i),
-                  child: SizedBox(
-                    height: 40,
-                    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                      if (dots != null) ...[Container(width: 8, height: 8, decoration: BoxDecoration(color: dots!(i), shape: BoxShape.circle)), const SizedBox(width: 6)],
-                      Flexible(
-                        child: Text(
-                          label(i),
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: i == selected ? (strongSelected ? z.onBrand : z.text) : z.textSecondary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ]),
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ]),
-    );
-  }
-}
-
-/// Pill-shaped chip for horizontal chip rows.
 class MobileChip extends StatelessWidget {
   const MobileChip({super.key, required this.label, this.selected = false, this.onTap, this.icon, this.dropdown = false});
   final String label;
   final bool selected;
   final VoidCallback? onTap;
   final IconData? icon;
-
-  /// Shows a chevron to signal that tapping opens a picker.
   final bool dropdown;
 
   @override
   Widget build(BuildContext context) {
     final z = context.z;
     return Material(
-      color: selected ? z.outlineBg : z.surface,
+      color: selected ? z.brandSoft : z.surface,
       shape: StadiumBorder(side: BorderSide(color: selected ? z.brand : z.inputBorder)),
       child: InkWell(
         customBorder: const StadiumBorder(),
@@ -506,14 +483,13 @@ class MobileChip extends StatelessWidget {
   }
 }
 
-/// Opens a bottom sheet in the mobile style (rounded top, grab handle).
 Future<T?> showMobileSheet<T>(BuildContext context, {required String title, String? subtitle, required Widget Function(BuildContext) builder, Widget Function(BuildContext)? footer}) {
   final z = context.z;
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
     backgroundColor: z.surface,
-    barrierColor: Colors.black.withValues(alpha: 0.6),
+    barrierColor: Colors.black.withValues(alpha: 0.55),
     shape: RoundedRectangleBorder(borderRadius: const BorderRadius.vertical(top: Radius.circular(22)), side: BorderSide(color: z.border)),
     builder: (ctx) => SafeArea(
       top: false,
@@ -536,7 +512,6 @@ Future<T?> showMobileSheet<T>(BuildContext context, {required String title, Stri
   );
 }
 
-/// Full-width 52px button used in mobile bottom bars.
 class MobileButton extends StatelessWidget {
   const MobileButton({super.key, required this.label, this.onPressed, this.style = ZButtonStyle.primary, this.loading = false, this.icon});
   final String label;
@@ -546,5 +521,5 @@ class MobileButton extends StatelessWidget {
   final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => ZButton(label: label, onPressed: onPressed, style: style, loading: loading, icon: icon, height: 52, expand: true);
+  Widget build(BuildContext context) => ZButton(label: label, onPressed: onPressed, style: style, loading: loading, icon: icon, height: 48, expand: true);
 }

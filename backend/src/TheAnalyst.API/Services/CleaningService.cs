@@ -170,12 +170,17 @@ public sealed class CleaningService : ICleaningService
             plan.AffectedRowCount = affectedRows;
             plan.ResultVersionId = newVersionId;
 
+            dataset.StorageKey = cleanedPath;
+            dataset.OriginalFileName = cleanedFileName;
+            dataset.FileFormat = "csv";
+            dataset.ContentType = "text/csv";
+            dataset.FileSizeBytes = fileBytes.Length;
             dataset.Status = DatasetStatus.Ready;
             job.Status = ProcessingJobStatus.Completed;
             job.CompletedAt = DateTime.UtcNow;
             job.Result = resultJson;
 
-            // Re-profile the cleaned version
+            // Re-profile and re-assess quality on the cleaned active version
             try
             {
                 await using var profileStream = await _storage.GetFileStreamAsync(cleanedPath, ct);
@@ -187,9 +192,28 @@ public sealed class CleaningService : ICleaningService
                 newVersion.ProfileJson = profileJson;
                 if (ProfileSchema.ReadTypes(pRoot) is { } types)
                     newVersion.SchemaJson = JsonSerializer.Serialize(types);
-                if (affectedRows is null && dataset.RowCount is int sourceRows && newVersion.RowCount is int cleanedRows)
+
+                dataset.RowCount = newVersion.RowCount ?? dataset.RowCount;
+                dataset.ColumnCount = newVersion.ColumnCount ?? dataset.ColumnCount;
+                dataset.ProfileJson = profileJson;
+                dataset.SchemaJson = newVersion.SchemaJson ?? dataset.SchemaJson;
+
+                try
                 {
-                    plan.AffectedRowCount = Math.Max(0, sourceRows - cleanedRows);
+                    await using var qualityStream = await _storage.GetFileStreamAsync(cleanedPath, ct);
+                    dataset.QualityJson = await _ai.QualityAsync(qualityStream, cleanedFileName, ct);
+                }
+                catch (Exception qex)
+                {
+                    _log.LogWarning(qex, "Post-cleaning quality check failed for dataset {DatasetId}", datasetId);
+                }
+
+                if (affectedRows is null && newVersion.RowCount is int cleanedRows)
+                {
+                    var prevRows = resultDoc.RootElement.TryGetProperty("rows_before", out var rb) && rb.ValueKind == JsonValueKind.Number
+                        ? rb.GetInt32()
+                        : cleanedRows;
+                    plan.AffectedRowCount = Math.Max(0, prevRows - cleanedRows);
                     plan.ExecutionResult = JsonSerializer.Serialize(new { rows_removed = plan.AffectedRowCount, final_rows = cleanedRows });
                     job.Result = plan.ExecutionResult;
                 }
@@ -256,15 +280,41 @@ public sealed class CleaningService : ICleaningService
                         "drop" => "drop",
                         "mean" or "fill_mean" => "fill_mean",
                         "median" or "fill_median" => "fill_median",
-                        _ => throw new ArgumentException($"Unsupported missing-value strategy '{strategy}'. Use drop, mean or median.")
+                        "mode" or "fill_mode" => "fill_mode",
+                        "value" or "fill_value" => "fill_value",
+                        _ => throw new ArgumentException($"Unsupported missing-value strategy '{strategy}'. Use drop, fill_mean, fill_median, fill_mode, or fill_value.")
                     };
                     var p = new Dictionary<string, object?> { ["strategy"] = mapped };
                     if (column is not null) p["columns"] = new[] { column };
+                    if (mapped == "fill_value")
+                    {
+                        var val = Str(op, "value") ?? "";
+                        p["value"] = val;
+                    }
                     ops.Add(new { operation = "handle_missing_values", @params = p });
                     break;
                 }
+                case "normalize_whitespace":
+                {
+                    var p = new Dictionary<string, object?>();
+                    if (column is not null) p["columns"] = new[] { column };
+                    ops.Add(new { operation = "normalize_whitespace", @params = p });
+                    break;
+                }
+                case "convert_types":
+                {
+                    var targetType = (Str(op, "targetType") ?? Str(op, "target_type") ?? "").Trim().ToLowerInvariant();
+                    if (string.IsNullOrWhiteSpace(column) || string.IsNullOrWhiteSpace(targetType))
+                        throw new ArgumentException("convert_types requires both 'column' and 'targetType'.");
+                    ops.Add(new
+                    {
+                        operation = "convert_types",
+                        @params = new Dictionary<string, object?> { ["column"] = column, ["target_type"] = targetType }
+                    });
+                    break;
+                }
                 default:
-                    throw new ArgumentException($"Unsupported operation type '{type}'. Supported: remove_duplicates, handle_missing_values.");
+                    throw new ArgumentException($"Unsupported operation type '{type}'. Supported: remove_duplicates, handle_missing_values, normalize_whitespace, convert_types.");
             }
         }
         return JsonSerializer.Serialize(new { operations = ops });

@@ -387,3 +387,279 @@ def get_experiment_artifact(thread_id: str, artifact_kind: str) -> tuple[bytes, 
         return candidate.read_bytes(), media, f"{exp_id}_report.{ext}"
 
     raise ValueError(f"Unsupported artifact kind '{artifact_kind}'.")
+
+
+def _final_model_dir_for_thread(thread_id: str) -> tuple[str, Path, Path]:
+    snap = get_experiment_snapshot(thread_id)
+    exp_id = sanitize_identifier(snap["experiment_id"], "experiment_id")
+    out_root = Path(settings.output_dir).resolve()
+    exp_dir = ensure_within_directory(out_root / exp_id, out_root)
+    final_dir = ensure_within_directory(exp_dir / "artifacts" / "final_model", exp_dir)
+    return exp_id, out_root, final_dir
+
+
+def validate_experiment_artifact(thread_id: str) -> dict[str, Any]:
+    """Validate exported model.pkl, manifest, versions, and smoke-test inference."""
+    from services.registry.artifact_validator import validate_exported_artifact
+
+    exp_id, out_root, final_dir = _final_model_dir_for_thread(thread_id)
+    res = validate_exported_artifact(final_dir, allowed_root=out_root)
+    return {
+        "valid": res.valid,
+        "experiment_id": exp_id,
+        "model_id": res.model_id,
+        "algorithm": res.algorithm,
+        "task_type": res.task_type,
+        "target_column": res.target_column,
+        "expected_features": list(res.expected_features),
+        "sample_predictions": res.predictions,
+        "probabilities_shape": list(res.probabilities_shape) if res.probabilities_shape else None,
+        "version_warnings": res.version_warnings,
+        "version_errors": res.version_errors,
+        "errors": res.errors,
+    }
+
+
+def predict_with_exported_model(thread_id: str, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Run batch or single-row inference against an exported AutoML final_model/model.pkl."""
+    import joblib
+    import pandas as pd
+
+    if not records:
+        raise ValueError("At least one input record is required for prediction.")
+    if len(records) > 1000:
+        raise ValueError("Batch prediction is limited to 1,000 records per request.")
+
+    exp_id, _out_root, final_dir = _final_model_dir_for_thread(thread_id)
+    model_path = ensure_within_directory(final_dir / "model.pkl", final_dir)
+    if not model_path.is_file():
+        raise FileNotFoundError("Exported model.pkl is not available for this experiment.")
+
+    manifest: dict[str, Any] = {}
+    manifest_path = ensure_within_directory(final_dir / "manifest.json", final_dir)
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    model_cfg: dict[str, Any] = {}
+    cfg_path = ensure_within_directory(final_dir / "model_config.json", final_dir)
+    if cfg_path.is_file():
+        model_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    model = joblib.load(model_path)
+    df = pd.DataFrame(records)
+
+    expected_cols = (
+        list(model_cfg.get("selected_features") or [])
+        or list(manifest.get("selected_features") or [])
+        or (list(getattr(model, "feature_names_in_", [])) if hasattr(model, "feature_names_in_") else [])
+    )
+    if expected_cols:
+        missing = [c for c in expected_cols if c not in df.columns]
+        if missing:
+            raise ValueError(f"Missing required feature column(s): {', '.join(missing)}")
+        df = df[expected_cols]
+
+    raw_preds = model.predict(df)
+    predictions = [
+        p.item() if hasattr(p, "item") else p
+        for p in raw_preds
+    ]
+
+    probabilities: list[dict[str, float]] | None = None
+    if hasattr(model, "predict_proba"):
+        try:
+            proba = model.predict_proba(df)
+            classes = [c.item() if hasattr(c, "item") else c for c in getattr(model, "classes_", range(proba.shape[1]))]
+            probabilities = [
+                {str(cls): round(float(val), 6) for cls, val in zip(classes, row)}
+                for row in proba
+            ]
+        except Exception:
+            probabilities = None
+
+    return {
+        "experiment_id": exp_id,
+        "thread_id": thread_id,
+        "model_id": manifest.get("model_id") or model_cfg.get("model_id"),
+        "algorithm": manifest.get("algorithm") or model_cfg.get("algorithm"),
+        "task_type": manifest.get("task_type") or model_cfg.get("task_type"),
+        "target_column": manifest.get("target_column") or model_cfg.get("target_column"),
+        "feature_columns": expected_cols or [str(c) for c in df.columns],
+        "count": len(predictions),
+        "predictions": predictions,
+        "probabilities": probabilities,
+    }
+
+
+def get_capabilities_metadata() -> dict[str, Any]:
+    """Return safe public metadata describing available PipeMind analytical & AutoML capabilities."""
+    from config.settings import validate_startup_config
+
+    catalogs = _load_catalogs()
+    models_cat = catalogs.get("models") or {}
+    exec_support = models_cat.get("_execution_support") or {}
+    metrics_cat = catalogs.get("metrics") or {}
+    pre_cat = catalogs.get("preprocessing") or {}
+
+    automl_ready = len(validate_startup_config(settings, require_e2b=True, require_llms=True)) == 0
+    llm_ready = any(
+        settings.get_provider_config(cfg.provider).api_key
+        for cfg in (settings.reporting_llm, settings.assessment_llm, settings.planning_llm)
+        if cfg.provider
+    )
+    e2b_ready = bool(settings.e2b.api_key)
+
+    return {
+        "service_version": "1.0.0",
+        "supported_file_formats": [".csv", ".xlsx", ".xls"],
+        "limits": {
+            "max_file_size_bytes": settings.dataset_limits.max_file_size_bytes,
+            "max_rows": settings.dataset_limits.max_rows,
+            "max_columns": settings.dataset_limits.max_columns,
+            "max_prediction_records": 1000,
+        },
+        "runtime_availability": {
+            "automl_configured": automl_ready,
+            "e2b_configured": e2b_ready,
+            "llm_configured": llm_ready,
+            "streaming_chat": True,
+        },
+        "cleaning_operations": [
+            {"id": "remove_duplicates", "label": "Remove duplicate rows", "strategies": []},
+            {
+                "id": "handle_missing_values",
+                "label": "Handle missing values",
+                "strategies": ["drop", "fill_mean", "fill_median", "fill_mode", "fill_value"],
+            },
+            {"id": "normalize_whitespace", "label": "Normalize whitespace", "strategies": []},
+            {"id": "convert_types", "label": "Convert column data type", "strategies": ["numeric", "integer", "datetime", "string"]},
+        ],
+        "metric_types": ["numeric_summary", "group_aggregation", "group_counts", "correlation"],
+        "anomaly_methods": ["iqr", "zscore"],
+        "forecasting_models": ["linear_trend", "naive_last", "damped_trend"],
+        "automl": {
+            "supported_tasks": [k for k, v in exec_support.items() if v is True],
+            "algorithms_by_task": {
+                task: list(algos.keys())
+                for task, algos in models_cat.items()
+                if not task.startswith("_") and isinstance(algos, dict)
+            },
+            "metrics_by_task": {
+                task: (cfg.get("primary_candidates") or [])
+                for task, cfg in metrics_cat.items()
+                if isinstance(cfg, dict)
+            },
+            "preprocessing_steps": pre_cat.get("ordering") or [],
+            "max_optimization_trainings": settings.optimization_max_trainings,
+        },
+        "capabilities": [
+            {
+                "id": "profiling_quality",
+                "name": "Dataset Profiling & Quality Audit",
+                "category": "data_intelligence",
+                "available": True,
+                "execution_mode": "sync",
+                "description": "Infer column types, semantic roles, statistics, missing values, duplicates, and quality score.",
+            },
+            {
+                "id": "data_preview",
+                "name": "Paginated Data Preview",
+                "category": "data_intelligence",
+                "available": True,
+                "execution_mode": "sync",
+                "description": "Inspect paginated rows and inferred column types directly from the stored dataset.",
+            },
+            {
+                "id": "data_cleaning",
+                "name": "Versioned Data Cleaning Plans",
+                "category": "data_intelligence",
+                "available": True,
+                "execution_mode": "sync",
+                "description": "Preview and execute duplicate removal, missing value imputation, whitespace normalization, and type conversion.",
+            },
+            {
+                "id": "exploratory_metrics",
+                "name": "Dynamic Metrics & Correlation",
+                "category": "analysis",
+                "available": True,
+                "execution_mode": "sync",
+                "description": "Compute numeric summaries, grouped aggregations, counts, and pairwise correlation matrices.",
+            },
+            {
+                "id": "distributions",
+                "name": "Distribution & Frequency Analysis",
+                "category": "analysis",
+                "available": True,
+                "execution_mode": "sync",
+                "description": "Generate numeric histograms, quartiles, skewness, and categorical frequency tables.",
+            },
+            {
+                "id": "anomalies",
+                "name": "Outlier & Anomaly Detection",
+                "category": "analysis",
+                "available": True,
+                "execution_mode": "sync",
+                "description": "Detect statistical outliers using IQR or z-score thresholds.",
+            },
+            {
+                "id": "forecasting",
+                "name": "Monthly Time-Series Forecasting",
+                "category": "machine_learning",
+                "available": True,
+                "execution_mode": "sync",
+                "description": "Rolling-origin backtested forecasting with 90% nominal prediction intervals and pattern detection.",
+            },
+            {
+                "id": "automl",
+                "name": "Autonomous Multi-Agent AutoML",
+                "category": "machine_learning",
+                "available": automl_ready,
+                "execution_mode": "async_job",
+                "description": "End-to-end assessment, planning, E2B sandbox training, critic review, optimization, and export.",
+            },
+            {
+                "id": "model_inference",
+                "name": "Exported Model Prediction & Validation",
+                "category": "machine_learning",
+                "available": True,
+                "execution_mode": "sync",
+                "description": "Run single or batch predictions and artifact validation on exported AutoML models.",
+            },
+            {
+                "id": "copilot_chat",
+                "name": "AI Copilot (Streaming Markdown)",
+                "category": "ai_assistant",
+                "available": True,
+                "execution_mode": "stream",
+                "description": "Evidence-grounded conversational assistant with streaming Markdown responses.",
+            },
+            {
+                "id": "reports",
+                "name": "Executive HTML, JSON & PDF Reports",
+                "category": "outputs",
+                "available": True,
+                "execution_mode": "sync",
+                "description": "Generate downloadable HTML, JSON, and ReportLab PDF reports with grounded AI insights.",
+            },
+        ],
+    }
+
+
+def run_sandbox_preflight_check() -> dict[str, Any]:
+    """Run E2B sandbox connectivity and library version parity preflight check."""
+    from services.execution.sandbox_preflight import run_preflight
+    from services.execution.sandbox_session import E2BSandboxSession
+
+    validate_or_raise(settings, require_e2b=True, require_llms=False)
+    session = E2BSandboxSession(settings)
+    try:
+        report = run_preflight(session)
+        return {
+            "ok": report.ok,
+            "missing_libraries": list(report.missing),
+            "version_mismatches": list(report.mismatches),
+            "local_versions": report.local_versions,
+            "sandbox_versions": report.sandbox_versions,
+        }
+    finally:
+        session.close()

@@ -31,10 +31,11 @@ public class ConversationController : ControllerBase
     public async Task<IActionResult> List([FromQuery] PaginationParams paging, CancellationToken ct)
     {
         var (items, total) = await _conversations.ListAsync(GetUserId(), paging.Page, paging.PageSize, ct);
+        var counts = await _conversations.GetMessageCountsAsync(items.Select(c => c.Id), ct);
         return Ok(new PagedResponse<ConversationResponse>
         {
             Items = items.Select(c => new ConversationResponse(
-                c.Id, c.Title, c.DatasetId, c.IsActive, c.Messages.Count, c.CreatedAt, c.UpdatedAt)).ToList(),
+                c.Id, c.Title, c.DatasetId, c.IsActive, counts.GetValueOrDefault(c.Id, 0), c.CreatedAt, c.UpdatedAt)).ToList(),
             Page = paging.Page, PageSize = paging.PageSize, TotalCount = total
         });
     }
@@ -45,7 +46,8 @@ public class ConversationController : ControllerBase
     {
         var c = await _conversations.GetAsync(GetUserId(), conversationId, ct);
         if (c is null) return NotFound();
-        return Ok(new ConversationResponse(c.Id, c.Title, c.DatasetId, c.IsActive, 0, c.CreatedAt, c.UpdatedAt));
+        var counts = await _conversations.GetMessageCountsAsync(new[] { c.Id }, ct);
+        return Ok(new ConversationResponse(c.Id, c.Title, c.DatasetId, c.IsActive, counts.GetValueOrDefault(c.Id, 0), c.CreatedAt, c.UpdatedAt));
     }
 
     /// <summary>Update conversation metadata.</summary>
@@ -85,6 +87,27 @@ public class ConversationController : ControllerBase
     {
         var message = await _conversations.SendMessageAsync(GetUserId(), conversationId, request.Content, ct);
         return Created("", new ChatMessageResponse(message.Id, message.Role.ToString(), message.Content, null, null, message.TokensUsed, message.CreatedAt));
+    }
+
+    /// <summary>Stream an assistant reply over Server-Sent Events (SSE).</summary>
+    [HttpPost("{conversationId:guid}/messages/stream")]
+    public async Task StreamMessage(Guid conversationId, [FromBody] SendMessageRequest request, CancellationToken ct)
+    {
+        Response.StatusCode = StatusCodes.Status200OK;
+        Response.Headers.ContentType = "text/event-stream; charset=utf-8";
+        Response.Headers.CacheControl = "no-cache";
+        Response.Headers["X-Accel-Buffering"] = "no";
+
+        await _conversations.StreamMessageAsync(
+            GetUserId(),
+            conversationId,
+            request.Content,
+            async dataJson =>
+            {
+                await Response.WriteAsync($"data: {dataJson}\n\n", ct);
+                await Response.Body.FlushAsync(ct);
+            },
+            ct);
     }
 
     private Guid GetUserId() =>

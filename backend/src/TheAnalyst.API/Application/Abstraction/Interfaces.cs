@@ -23,21 +23,28 @@ public interface ITokenService
 public interface IAiServiceClient
 {
     Task<bool> IsReadyAsync(CancellationToken ct);
+    Task<string> GetCapabilitiesAsync(CancellationToken ct);
     Task<string> ProfileAsync(Stream file, string fileName, CancellationToken ct);
     Task<string> QualityAsync(Stream file, string fileName, CancellationToken ct);
+    Task<string> PreviewAsync(Stream file, string fileName, int page, int pageSize, CancellationToken ct);
     Task<string> MetricsAsync(Stream file, string fileName, string requestJson, CancellationToken ct);
+    Task<string> DistributionsAsync(Stream file, string fileName, string requestJson, CancellationToken ct);
+    Task<string> RecommendationsAsync(Stream file, string fileName, CancellationToken ct);
     Task<string> AnomaliesAsync(Stream file, string fileName, string requestJson, CancellationToken ct);
     Task<string> ForecastAsync(Stream file, string fileName, string requestJson, CancellationToken ct);
     Task<string> CleaningPreviewAsync(Stream file, string fileName, string operationsJson, CancellationToken ct);
     Task<(byte[] FileBytes, string ResultJson)> CleaningExecuteAsync(Stream file, string fileName, string operationsJson, CancellationToken ct);
     Task<string> AnalyzeAsync(string contextJson, CancellationToken ct);
     Task<string> ChatAsync(string messagesJson, CancellationToken ct);
+    Task<HttpResponseMessage> StreamChatAsync(string messagesJson, CancellationToken ct);
     Task<byte[]> RenderReportPdfAsync(string html, CancellationToken ct);
     Task<string> StartAutoMlAsync(Stream file, string fileName, string experimentId, string threadId, string objective, CancellationToken ct);
     Task<string> ResumeAutoMlAsync(string threadId, string requestJson, CancellationToken ct);
     Task<string> GetAutoMlStatusAsync(string threadId, CancellationToken ct);
     Task<string> GetAutoMlLogsAsync(string threadId, CancellationToken ct);
     Task<(byte[] Bytes, string ContentType, string FileName)> DownloadAutoMlArtifactAsync(string threadId, string artifactKind, CancellationToken ct);
+    Task<string> PredictAutoMlAsync(string threadId, string requestJson, CancellationToken ct);
+    Task<string> ValidateAutoMlArtifactAsync(string threadId, CancellationToken ct);
 }
 
 public interface IDatasetService
@@ -50,6 +57,9 @@ public interface IDatasetService
     Task<object?> GetSchemaAsync(Guid ownerId, Guid datasetId, CancellationToken ct);
     Task<List<DatasetVersion>> GetVersionsAsync(Guid ownerId, Guid datasetId, CancellationToken ct);
     Task<DatasetVersion?> GetVersionAsync(Guid ownerId, Guid datasetId, Guid versionId, CancellationToken ct);
+    Task<List<ProcessingJob>> GetJobsAsync(Guid ownerId, Guid datasetId, CancellationToken ct);
+    Task<string> GetDistributionsAsync(Guid ownerId, Guid datasetId, string requestJson, CancellationToken ct);
+    Task<string> GetRecommendationsAsync(Guid ownerId, Guid datasetId, CancellationToken ct);
     Task SoftDeleteAsync(Guid ownerId, Guid datasetId, CancellationToken ct);
     Task ReprocessAsync(Guid ownerId, Guid datasetId, CancellationToken ct);
 }
@@ -95,11 +105,13 @@ public interface IConversationService
 {
     Task<ChatConversation> CreateAsync(Guid userId, string title, Guid? datasetId, CancellationToken ct);
     Task<(List<ChatConversation> Items, int TotalCount)> ListAsync(Guid userId, int page, int pageSize, CancellationToken ct);
+    Task<Dictionary<Guid, int>> GetMessageCountsAsync(IEnumerable<Guid> conversationIds, CancellationToken ct);
     Task<ChatConversation?> GetAsync(Guid userId, Guid conversationId, CancellationToken ct);
     Task UpdateAsync(Guid userId, Guid conversationId, string? title, CancellationToken ct);
     Task DeleteAsync(Guid userId, Guid conversationId, CancellationToken ct);
     Task<List<ChatMessage>> GetMessagesAsync(Guid userId, Guid conversationId, int page, int pageSize, CancellationToken ct);
     Task<ChatMessage> SendMessageAsync(Guid userId, Guid conversationId, string content, CancellationToken ct);
+    Task<ChatMessage> StreamMessageAsync(Guid userId, Guid conversationId, string content, Func<string, Task> onSseEvent, CancellationToken ct);
 }
 
 public interface IAgentService
@@ -118,6 +130,7 @@ public interface IExperimentService
     Task<Experiment> EnqueueResumeAsync(Guid ownerId, Guid experimentId, object? decision, bool retryFailed, CancellationToken ct);
     Task<Experiment> CancelAsync(Guid ownerId, Guid experimentId, CancellationToken ct);
     Task<object?> GetLogsAsync(Guid ownerId, Guid experimentId, CancellationToken ct);
+    Task<(byte[] Bytes, string ContentType, string FileName)> DownloadReportAsync(Guid ownerId, Guid experimentId, string artifactKind, CancellationToken ct);
 }
 
 public interface IModelService
@@ -126,4 +139,7 @@ public interface IModelService
     Task<MlModel?> GetAsync(Guid ownerId, Guid modelId, CancellationToken ct);
     Task<(byte[] Bytes, string ContentType, string FileName)> DownloadAsync(Guid ownerId, Guid modelId, CancellationToken ct);
     Task<object?> GetVersionsAsync(Guid ownerId, Guid modelId, CancellationToken ct);
+    Task<string> PredictAsync(Guid ownerId, Guid modelId, string requestJson, CancellationToken ct);
+    Task<string> ValidateAsync(Guid ownerId, Guid modelId, CancellationToken ct);
+    Task<(byte[] Bytes, string ContentType, string FileName)> DownloadReportPdfAsync(Guid ownerId, Guid modelId, CancellationToken ct);
 }

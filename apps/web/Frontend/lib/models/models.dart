@@ -110,8 +110,9 @@ class Dataset {
     this.updatedAt,
     this.profile,
     this.quality,
+    int? qualityScore,
     this.errorMessage,
-  });
+  }) : _qualityScore = qualityScore;
 
   final String id;
   final String name;
@@ -128,6 +129,8 @@ class Dataset {
   final DateTime? updatedAt;
   final DatasetProfile? profile;
   final QualityReport? quality;
+  final int? _qualityScore;
+  int? get qualityScore => quality?.score ?? _qualityScore;
   final String? errorMessage;
 
   DateTime? get lastActivity => updatedAt ?? createdAt;
@@ -146,6 +149,7 @@ class Dataset {
         updatedAt: _date(j['updatedAt']),
         profile: j['profile'] is Map ? DatasetProfile.fromJson(_map(j['profile'])) : null,
         quality: j['quality'] is Map ? QualityReport.fromJson(_map(j['quality'])) : null,
+        qualityScore: _int(j['qualityScore']),
         errorMessage: j['errorMessage']?.toString(),
       );
 }
@@ -294,17 +298,68 @@ class DatasetSchema {
 }
 
 class DatasetPreview {
-  DatasetPreview({this.rows, this.columns, required this.columnNames, required this.dtypes});
+  DatasetPreview({
+    this.rows,
+    this.columns,
+    required this.columnNames,
+    required this.dtypes,
+    this.sampleRows = const [],
+    this.hasNext = false,
+    this.page = 1,
+    this.pageSize = 20,
+  });
+
   final int? rows;
   final int? columns;
   final List<String> columnNames;
   final Map<String, String> dtypes;
+  final List<Map<String, dynamic>> sampleRows;
+  final bool hasNext;
+  final int page;
+  final int pageSize;
 
   factory DatasetPreview.fromJson(Map<String, dynamic> j) => DatasetPreview(
         rows: _int(j['rows']),
         columns: _int(j['columns']),
         columnNames: (j['columnNames'] as List? ?? []).map((e) => e.toString()).toList(),
         dtypes: _map(j['dtypes']).map((k, v) => MapEntry(k, v.toString())),
+        sampleRows: (j['sampleRows'] as List? ?? []).map((e) => _map(e)).toList(),
+        hasNext: j['hasNext'] == true,
+        page: _int(j['page']) ?? 1,
+        pageSize: _int(j['pageSize']) ?? 20,
+      );
+}
+
+class ProcessingJob {
+  ProcessingJob({
+    required this.id,
+    required this.jobType,
+    required this.status,
+    this.errorMessage,
+    this.startedAt,
+    this.completedAt,
+    this.retryCount = 0,
+    this.createdAt,
+  });
+
+  final String id;
+  final String jobType;
+  final String status;
+  final String? errorMessage;
+  final DateTime? startedAt;
+  final DateTime? completedAt;
+  final int retryCount;
+  final DateTime? createdAt;
+
+  factory ProcessingJob.fromJson(Map<String, dynamic> j) => ProcessingJob(
+        id: j['id'].toString(),
+        jobType: j['jobType']?.toString() ?? 'Unknown',
+        status: j['status']?.toString() ?? 'Pending',
+        errorMessage: j['errorMessage']?.toString(),
+        startedAt: _date(j['startedAt']),
+        completedAt: _date(j['completedAt']),
+        retryCount: _int(j['retryCount']) ?? 0,
+        createdAt: _date(j['createdAt']),
       );
 }
 
@@ -330,11 +385,12 @@ class DatasetVersion {
 }
 
 class CleaningOperation {
-  CleaningOperation({required this.type, this.column, this.strategy, this.value, this.subsetColumns});
+  CleaningOperation({required this.type, this.column, this.strategy, this.value, this.targetType, this.subsetColumns});
   final String type; // remove_duplicates, handle_missing_values
   final String? column;
   final String? strategy; // drop, fill_mean, fill_median
   final String? value;
+  final String? targetType;
   final List<String>? subsetColumns;
 
   Map<String, dynamic> toJson() => {
@@ -342,6 +398,7 @@ class CleaningOperation {
         if (column != null) 'column': column,
         if (strategy != null) 'strategy': strategy,
         if (value != null) 'value': value,
+        if (targetType != null) 'targetType': targetType,
         if (subsetColumns != null) 'subsetColumns': subsetColumns,
       };
 
@@ -350,6 +407,7 @@ class CleaningOperation {
         column: (j['column'] ?? j['Column'])?.toString(),
         strategy: (j['strategy'] ?? j['Strategy'])?.toString(),
         value: (j['value'] ?? j['Value'])?.toString(),
+        targetType: (j['targetType'] ?? j['TargetType'] ?? j['target_type'])?.toString(),
         subsetColumns: ((j['subsetColumns'] ?? j['SubsetColumns']) as List?)?.map((e) => e.toString()).toList(),
       );
 
@@ -358,8 +416,18 @@ class CleaningOperation {
       case 'remove_duplicates':
         return 'Remove duplicate rows';
       case 'handle_missing_values':
-        final s = switch (strategy) { 'fill_mean' => 'fill with mean', 'fill_median' => 'fill with median', _ => 'drop rows' };
+        final s = switch (strategy) {
+          'fill_mean' => 'fill with mean',
+          'fill_median' => 'fill with median',
+          'fill_mode' => 'fill with mode',
+          'fill_value' => 'fill with "${value ?? ''}"',
+          _ => 'drop rows',
+        };
         return 'Missing values in ${column ?? 'all columns'}: $s';
+      case 'normalize_whitespace':
+        return 'Normalize whitespace in ${column ?? 'text columns'}';
+      case 'convert_types':
+        return 'Convert ${column ?? 'column'} type';
       default:
         return type;
     }
@@ -745,5 +813,325 @@ class MlModel {
         criticWarning: j['criticWarning']?.toString(),
         isSelected: j['isSelected'] == true,
         createdAt: _date(j['createdAt']),
+      );
+}
+
+class CapabilityItem {
+  CapabilityItem({
+    required this.id,
+    required this.name,
+    required this.category,
+    required this.available,
+    required this.executionMode,
+    required this.description,
+  });
+
+  final String id;
+  final String name;
+  final String category;
+  final bool available;
+  final String executionMode;
+  final String description;
+
+  factory CapabilityItem.fromJson(Map<String, dynamic> j) => CapabilityItem(
+        id: j['id']?.toString() ?? '',
+        name: j['name']?.toString() ?? '',
+        category: j['category']?.toString() ?? '',
+        available: j['available'] == true,
+        executionMode: j['execution_mode']?.toString() ?? 'sync',
+        description: j['description']?.toString() ?? '',
+      );
+}
+
+class CapabilitiesReport {
+  CapabilitiesReport({
+    required this.maxUploadBytes,
+    required this.aiServiceReachable,
+    required this.supportedFormats,
+    required this.automlConfigured,
+    required this.e2bConfigured,
+    required this.llmConfigured,
+    required this.streamingChat,
+    required this.supportedTasks,
+    required this.algorithmsByTask,
+    required this.capabilities,
+  });
+
+  final int maxUploadBytes;
+  final bool aiServiceReachable;
+  final List<String> supportedFormats;
+  final bool automlConfigured;
+  final bool e2bConfigured;
+  final bool llmConfigured;
+  final bool streamingChat;
+  final List<String> supportedTasks;
+  final Map<String, List<String>> algorithmsByTask;
+  final List<CapabilityItem> capabilities;
+
+  bool supports(String id) => capabilities.any((c) => c.id == id && c.available);
+
+  factory CapabilitiesReport.fromJson(Map<String, dynamic> j) {
+    final svc = _map(j['service']);
+    final avail = _map(svc['runtime_availability']);
+    final automl = _map(svc['automl']);
+    final algosRaw = _map(automl['algorithms_by_task']);
+    return CapabilitiesReport(
+      maxUploadBytes: _int(j['max_upload_bytes']) ?? 104857600,
+      aiServiceReachable: j['ai_service_reachable'] != false,
+      supportedFormats: (svc['supported_file_formats'] as List? ?? ['.csv', '.xlsx', '.xls']).map((e) => e.toString()).toList(),
+      automlConfigured: avail['automl_configured'] == true,
+      e2bConfigured: avail['e2b_configured'] == true,
+      llmConfigured: avail['llm_configured'] == true,
+      streamingChat: avail['streaming_chat'] == true,
+      supportedTasks: (automl['supported_tasks'] as List? ?? []).map((e) => e.toString()).toList(),
+      algorithmsByTask: algosRaw.map((k, v) => MapEntry(k, (v as List? ?? []).map((e) => e.toString()).toList())),
+      capabilities: (svc['capabilities'] as List? ?? []).map((e) => CapabilityItem.fromJson(_map(e))).toList(),
+    );
+  }
+}
+
+class HistogramBin {
+  HistogramBin({required this.start, required this.end, required this.count});
+  final double start;
+  final double end;
+  final int count;
+
+  factory HistogramBin.fromJson(Map<String, dynamic> j) => HistogramBin(
+        start: _dbl(j['start']) ?? 0,
+        end: _dbl(j['end']) ?? 0,
+        count: _int(j['count']) ?? 0,
+      );
+}
+
+class NumericDistribution {
+  NumericDistribution({
+    required this.column,
+    required this.count,
+    required this.missingCount,
+    this.min,
+    this.q25,
+    this.median,
+    this.q75,
+    this.max,
+    this.mean,
+    this.std,
+    this.skewness,
+    required this.bins,
+  });
+
+  final String column;
+  final int count;
+  final int missingCount;
+  final double? min;
+  final double? q25;
+  final double? median;
+  final double? q75;
+  final double? max;
+  final double? mean;
+  final double? std;
+  final double? skewness;
+  final List<HistogramBin> bins;
+
+  factory NumericDistribution.fromJson(Map<String, dynamic> j) => NumericDistribution(
+        column: j['column']?.toString() ?? '',
+        count: _int(j['count']) ?? 0,
+        missingCount: _int(j['missing_count']) ?? 0,
+        min: _dbl(j['min']),
+        q25: _dbl(j['q25']),
+        median: _dbl(j['median']),
+        q75: _dbl(j['q75']),
+        max: _dbl(j['max']),
+        mean: _dbl(j['mean']),
+        std: _dbl(j['std']),
+        skewness: _dbl(j['skewness']),
+        bins: (j['bins'] as List? ?? []).map((e) => HistogramBin.fromJson(_map(e))).toList(),
+      );
+}
+
+class CategoryFrequency {
+  CategoryFrequency({required this.label, required this.count, required this.percentage});
+  final String label;
+  final int count;
+  final double percentage;
+
+  factory CategoryFrequency.fromJson(Map<String, dynamic> j) => CategoryFrequency(
+        label: j['label']?.toString() ?? '',
+        count: _int(j['count']) ?? 0,
+        percentage: _dbl(j['percentage']) ?? 0,
+      );
+}
+
+class CategoricalDistribution {
+  CategoricalDistribution({
+    required this.column,
+    required this.type,
+    required this.uniqueCount,
+    required this.missingCount,
+    required this.topValues,
+  });
+
+  final String column;
+  final String type;
+  final int uniqueCount;
+  final int missingCount;
+  final List<CategoryFrequency> topValues;
+
+  factory CategoricalDistribution.fromJson(Map<String, dynamic> j) => CategoricalDistribution(
+        column: j['column']?.toString() ?? '',
+        type: j['type']?.toString() ?? 'categorical',
+        uniqueCount: _int(j['unique_count']) ?? 0,
+        missingCount: _int(j['missing_count']) ?? 0,
+        topValues: (j['top_values'] as List? ?? []).map((e) => CategoryFrequency.fromJson(_map(e))).toList(),
+      );
+}
+
+class DistributionsReport {
+  DistributionsReport({required this.numeric, required this.categorical});
+  final List<NumericDistribution> numeric;
+  final List<CategoricalDistribution> categorical;
+
+  factory DistributionsReport.fromJson(Map<String, dynamic> j) => DistributionsReport(
+        numeric: (j['numeric'] as List? ?? []).map((e) => NumericDistribution.fromJson(_map(e))).toList(),
+        categorical: (j['categorical'] as List? ?? []).map((e) => CategoricalDistribution.fromJson(_map(e))).toList(),
+      );
+}
+
+class TargetCandidate {
+  TargetCandidate({required this.column, required this.taskType, required this.recommendedMetric, required this.reason});
+  final String column;
+  final String taskType;
+  final String recommendedMetric;
+  final String reason;
+
+  factory TargetCandidate.fromJson(Map<String, dynamic> j) => TargetCandidate(
+        column: j['column']?.toString() ?? '',
+        taskType: j['task_type']?.toString() ?? 'regression',
+        recommendedMetric: j['recommended_metric']?.toString() ?? 'rmse',
+        reason: j['reason']?.toString() ?? '',
+      );
+}
+
+class RecommendedOperation {
+  RecommendedOperation({required this.capabilityId, required this.title, required this.available, required this.reason});
+  final String capabilityId;
+  final String title;
+  final bool available;
+  final String reason;
+
+  factory RecommendedOperation.fromJson(Map<String, dynamic> j) => RecommendedOperation(
+        capabilityId: j['capability_id']?.toString() ?? '',
+        title: j['title']?.toString() ?? '',
+        available: j['available'] == true,
+        reason: j['reason']?.toString() ?? '',
+      );
+}
+
+class DatasetRecommendations {
+  DatasetRecommendations({
+    required this.rowCount,
+    required this.columnCount,
+    this.qualityScore,
+    required this.suggestedDefaults,
+    required this.candidateTargets,
+    required this.recommendedOperations,
+  });
+
+  final int rowCount;
+  final int columnCount;
+  final int? qualityScore;
+  final Map<String, dynamic> suggestedDefaults;
+  final List<TargetCandidate> candidateTargets;
+  final List<RecommendedOperation> recommendedOperations;
+
+  factory DatasetRecommendations.fromJson(Map<String, dynamic> j) => DatasetRecommendations(
+        rowCount: _int(j['row_count']) ?? 0,
+        columnCount: _int(j['column_count']) ?? 0,
+        qualityScore: _int(j['quality_score']),
+        suggestedDefaults: _map(j['suggested_defaults']),
+        candidateTargets: (j['candidate_targets'] as List? ?? []).map((e) => TargetCandidate.fromJson(_map(e))).toList(),
+        recommendedOperations: (j['recommended_operations'] as List? ?? []).map((e) => RecommendedOperation.fromJson(_map(e))).toList(),
+      );
+}
+
+class ModelPredictionResult {
+  ModelPredictionResult({
+    required this.experimentId,
+    required this.threadId,
+    this.modelId,
+    this.algorithm,
+    this.taskType,
+    this.targetColumn,
+    required this.featureColumns,
+    required this.count,
+    required this.predictions,
+    this.probabilities,
+  });
+
+  final String experimentId;
+  final String threadId;
+  final String? modelId;
+  final String? algorithm;
+  final String? taskType;
+  final String? targetColumn;
+  final List<String> featureColumns;
+  final int count;
+  final List<dynamic> predictions;
+  final List<Map<String, double>>? probabilities;
+
+  factory ModelPredictionResult.fromJson(Map<String, dynamic> j) => ModelPredictionResult(
+        experimentId: j['experiment_id']?.toString() ?? '',
+        threadId: j['thread_id']?.toString() ?? '',
+        modelId: j['model_id']?.toString(),
+        algorithm: j['algorithm']?.toString(),
+        taskType: j['task_type']?.toString(),
+        targetColumn: j['target_column']?.toString(),
+        featureColumns: (j['feature_columns'] as List? ?? []).map((e) => e.toString()).toList(),
+        count: _int(j['count']) ?? 0,
+        predictions: (j['predictions'] as List? ?? []),
+        probabilities: (j['probabilities'] as List?)
+            ?.map((row) => _map(row).map((k, v) => MapEntry(k, _dbl(v) ?? 0.0)))
+            .toList(),
+      );
+}
+
+class ArtifactValidationReport {
+  ArtifactValidationReport({
+    required this.valid,
+    required this.experimentId,
+    this.modelId,
+    this.algorithm,
+    this.taskType,
+    this.targetColumn,
+    required this.expectedFeatures,
+    required this.samplePredictions,
+    required this.versionWarnings,
+    required this.versionErrors,
+    required this.errors,
+  });
+
+  final bool valid;
+  final String experimentId;
+  final String? modelId;
+  final String? algorithm;
+  final String? taskType;
+  final String? targetColumn;
+  final List<String> expectedFeatures;
+  final List<dynamic> samplePredictions;
+  final List<String> versionWarnings;
+  final List<String> versionErrors;
+  final List<String> errors;
+
+  factory ArtifactValidationReport.fromJson(Map<String, dynamic> j) => ArtifactValidationReport(
+        valid: j['valid'] == true,
+        experimentId: j['experiment_id']?.toString() ?? '',
+        modelId: j['model_id']?.toString(),
+        algorithm: j['algorithm']?.toString(),
+        taskType: j['task_type']?.toString(),
+        targetColumn: j['target_column']?.toString(),
+        expectedFeatures: (j['expected_features'] as List? ?? []).map((e) => e.toString()).toList(),
+        samplePredictions: (j['sample_predictions'] as List? ?? []),
+        versionWarnings: (j['version_warnings'] as List? ?? []).map((e) => e.toString()).toList(),
+        versionErrors: (j['version_errors'] as List? ?? []).map((e) => e.toString()).toList(),
+        errors: (j['errors'] as List? ?? []).map((e) => e.toString()).toList(),
       );
 }

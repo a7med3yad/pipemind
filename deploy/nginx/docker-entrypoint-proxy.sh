@@ -19,8 +19,10 @@ fi
 
 mkdir -p /etc/nginx/conf.d /var/www/certbot
 htpasswd -nbB "$PROM_USER" "$PROM_PASS" > "$HTPASSWD_FILE"
-chmod 640 "$HTPASSWD_FILE"
 
+chown root:nginx "$HTPASSWD_FILE"
+chown root:nginx "$HTPASSWD_FILE"
+chmod 640 "$HTPASSWD_FILE"
 cert_fingerprint() {
     if [ -f "$CERT_FULLCHAIN" ] && [ -f "$CERT_PRIVKEY" ]; then
         sha256sum "$CERT_FULLCHAIN" "$CERT_PRIVKEY" | sha256sum | awk '{print $1}'

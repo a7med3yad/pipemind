@@ -13,9 +13,7 @@ import '../widgets/mobile.dart';
 import '../widgets/shell.dart';
 
 class ExperimentsScreen extends StatefulWidget {
-  const ExperimentsScreen({super.key, this.historyOnly = false});
-
-  final bool historyOnly;
+  const ExperimentsScreen({super.key});
 
   @override
   State<ExperimentsScreen> createState() => _ExperimentsScreenState();
@@ -28,12 +26,14 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
   final Map<int, TextEditingController> _clarificationCtrls = {};
 
   String? _datasetId;
+  DatasetRecommendations? _recs;
   List<MlExperiment> _experiments = [];
   MlExperiment? _selected;
   Map<String, dynamic>? _logs;
   bool _loading = true;
   bool _creating = false;
   bool _acting = false;
+  bool _downloading = false;
   String? _error;
   Timer? _poll;
 
@@ -41,10 +41,10 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
       final s = context.read<AppState>();
-      _datasetId = s.experimentDatasetId ?? s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
+      _datasetId = s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
       _load(selectId: s.selectedExperimentId);
+      if (_datasetId != null) _loadRecommendations(_datasetId!);
     });
   }
 
@@ -60,6 +60,16 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     super.dispose();
   }
 
+  Future<void> _loadRecommendations(String dsId) async {
+    final s = context.read<AppState>();
+    try {
+      final recs = await s.api.getRecommendations(dsId);
+      if (mounted && _datasetId == dsId) setState(() => _recs = recs);
+    } on ApiException {
+      if (mounted && _datasetId == dsId) setState(() => _recs = null);
+    }
+  }
+
   Future<void> _load({String? selectId}) async {
     final s = context.read<AppState>();
     setState(() {
@@ -70,21 +80,18 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
       if (s.datasets.isEmpty) await s.refreshDatasets();
       _datasetId ??= s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
       final paged = await s.api.listExperiments(page: 1, pageSize: 50);
-      if (!mounted) return;
       _experiments = paged.items;
       final targetId = selectId ?? _selected?.id ?? s.selectedExperimentId;
+      MlExperiment? pick;
       if (targetId != null) {
-        await _select(targetId, silent: true);
-        if (!mounted) return;
+        pick = _experiments.where((e) => e.id == targetId).firstOrNull;
       }
-      if (_selected?.id != targetId || targetId == null) {
-        final first = _experiments.firstOrNull;
-        if (first != null) {
-          await _select(first.id, silent: true);
-        } else {
-          _selected = null;
-          _logs = null;
-        }
+      pick ??= _experiments.isNotEmpty ? _experiments.first : null;
+      if (pick != null) {
+        await _select(pick.id, silent: true);
+      } else {
+        _selected = null;
+        _logs = null;
       }
       _schedulePoll();
     } on ApiException catch (e) {
@@ -129,7 +136,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
 
   Future<void> _createExperiment() async {
     final s = context.read<AppState>();
-    final dsId = _selectedDataset(s.datasets.where((d) => d.status != 'Deleted').toList());
+    final dsId = _datasetId;
     final name = _nameCtrl.text.trim();
     final obj = _objCtrl.text.trim();
     if (dsId == null) {
@@ -143,10 +150,11 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     setState(() => _creating = true);
     try {
       final created = await s.api.createExperiment(datasetId: dsId, name: name, objective: obj);
-      if (!mounted) return;
       _nameCtrl.clear();
       _objCtrl.clear();
-      toast(context, 'Experiment started.');
+      if (!mounted) return;
+      toast(context, 'AutoML experiment launched.');
+      s.refreshOverviewSummaries();
       await _load(selectId: created.id);
     } on ApiException catch (e) {
       if (mounted) toast(context, e.message, error: true);
@@ -223,6 +231,24 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     }
   }
 
+  Future<void> _downloadReport(MlExperiment exp, {required bool pdf}) async {
+    final s = context.read<AppState>();
+    setState(() => _downloading = true);
+    try {
+      final base = exp.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
+      final file = pdf
+          ? await s.api.downloadExperimentReportPdf(exp.id, '${base}_report.pdf')
+          : await s.api.downloadExperimentReportMd(exp.id, '${base}_report.md');
+      if (mounted) {
+        await saveBytes(context, file.bytes, file.fileName, extensions: [pdf ? 'pdf' : 'md']);
+      }
+    } on ApiException catch (e) {
+      if (mounted) toast(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
+  }
+
   Tone _statusTone(String st) => switch (st) {
         'Completed' => Tone.success,
         'Failed' || 'Cancelled' => Tone.error,
@@ -238,44 +264,38 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     final datasets = s.datasets.where((d) => d.status != 'Deleted').toList();
 
     final content = PageBody(
-      maxWidth: 1240,
+      maxWidth: 1280,
       gap: 20,
       children: [
-        if (!widget.historyOnly) _createCard(context, datasets),
+        _createCard(context, datasets),
         if (_loading)
-          const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))
+          const LoadingBox(label: 'Loading AutoML experiments...')
         else if (_error != null)
-          ZCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(_error!, style: TextStyle(color: z.errorFg, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 12),
-              ZButton(label: 'Retry', style: ZButtonStyle.outline, onPressed: _load),
-            ]),
-          )
+          ErrorBanner(_error!, onRetry: _load)
         else if (_experiments.isEmpty)
           ZCard(
-            child: Text(
-              'No training runs yet. Start an AutoML experiment to build a model.',
-              style: TextStyle(color: z.textMuted, fontSize: 14),
+            child: EmptyState(
+              icon: Icons.science_outlined,
+              title: 'No experiments yet',
+              message: 'Select a dataset above and describe what you want to predict or cluster. PipeMind handles planning, training, evaluation, and model export.',
             ),
           )
         else ...[
           _historyCard(context),
-          if (_selected != null) _detailCard(context, _selected!),
+          if (_selected != null) _detailCard(context, _selected!, z),
         ],
       ],
     );
 
     return AppShell(
-      breadcrumb: 'PipeMind AutoML',
-      title: widget.historyOnly ? 'Experiments' : 'AutoML',
+      breadcrumb: 'Machine Learning',
+      title: 'AutoML Studio',
       actions: [
-        if (widget.historyOnly) ZButton(label: 'Start AutoML', onPressed: () => s.openExperiments()),
         ZButton(label: 'Refresh', style: ZButtonStyle.outline, icon: Icons.refresh_rounded, onPressed: _loading ? null : () => _load(selectId: _selected?.id)),
-        ZButton(label: 'Trained Models', style: ZButtonStyle.secondary, icon: Icons.model_training_outlined, onPressed: () => s.go(AppRoute.models)),
+        ZButton(label: 'Models & Inference', style: ZButtonStyle.secondary, icon: Icons.model_training_outlined, onPressed: () => s.go(AppRoute.models)),
       ],
       mobile: MobileChrome(
-        title: widget.historyOnly ? 'Experiments' : 'AutoML',
+        title: 'AutoML Studio',
         tabBar: true,
         actions: [
           MobileIconButton(icon: Icons.refresh_rounded, label: 'Refresh', onPressed: () => _load(selectId: _selected?.id)),
@@ -286,26 +306,19 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     );
   }
 
-  String? _selectedDataset(List<Dataset> datasets) =>
-      datasets.any((d) => d.id == _datasetId) ? _datasetId : datasets.firstOrNull?.id;
-
   Widget _createCard(BuildContext context, List<Dataset> datasets) {
-    final s = context.read<AppState>();
-    final datasetId = _selectedDataset(datasets);
     final z = context.z;
+    final targets = _recs?.candidateTargets ?? const <TargetCandidate>[];
     return ZCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        const SectionHeader('Configure a training run',
-            subtitle: 'Select a dataset and describe what the model should learn. Review the generated plan before training.'),
-        const SizedBox(height: 12),
-        const Wrap(spacing: 8, runSpacing: 8, children: [
-          Tag('Dataset'), Tag('Data review'), Tag('Configuration'),
-          Tag('Training'), Tag('Evaluation'), Tag('Model artifact'),
-        ]),
+        const SectionHeader(
+          'Launch AutoML experiment',
+          subtitle: 'Multi-agent pipeline: assesses schema, proposes training plan, trains inside E2B sandbox, critiques, and exports the winning model.',
+        ),
         const SizedBox(height: 16),
-        if (datasetId == null)
-          Wrap(spacing: 12, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            Text('Upload a dataset first to start an experiment.', style: TextStyle(color: z.textMuted)),
+        if (datasets.isEmpty)
+          Row(children: [
+            Expanded(child: Text('Upload a structured dataset first to train a machine learning model.', style: TextStyle(color: z.textMuted))),
             ZButton(label: 'Upload dataset', onPressed: () => context.read<AppState>().go(AppRoute.upload)),
           ])
         else ...[
@@ -313,74 +326,60 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
             ZSelect<String>(
               label: 'Dataset',
               width: 280,
-              value: datasetId,
+              value: _datasetId ?? datasets.first.id,
               items: datasets.map((d) => d.id).toList(),
               itemLabel: (id) => datasets.where((d) => d.id == id).firstOrNull?.name ?? id,
-              onChanged: (v) => setState(() => _datasetId = v),
+              onChanged: (v) {
+                setState(() {
+                  _datasetId = v;
+                  _recs = null;
+                });
+                _loadRecommendations(v);
+              },
             ),
             SizedBox(
               width: 280,
-              child: ZTextField(label: 'Experiment name', hint: 'e.g. Baseline classifier', controller: _nameCtrl),
+              child: ZTextField(label: 'Experiment name', hint: 'e.g. Target Baseline v1', controller: _nameCtrl),
             ),
           ]),
-          Wrap(spacing: 10, runSpacing: 8, children: [
-            ZButton(label: 'Preview columns', style: ZButtonStyle.outline, onPressed: () => _previewDataset(s, datasetId)),
-            ZButton(label: 'Upload dataset', style: ZButtonStyle.outline, onPressed: () => s.go(AppRoute.upload)),
-          ]),
+          if (targets.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text('Suggested targets from dataset schema:', style: TextStyle(color: z.textMuted, fontSize: 12, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final t in targets.take(4))
+                ActionChip(
+                  avatar: Icon(Icons.auto_fix_high_outlined, size: 15, color: z.brand),
+                  label: Text('${t.column} (${t.taskType} · ${t.recommendedMetric})'),
+                  onPressed: () {
+                    setState(() {
+                      if (_nameCtrl.text.trim().isEmpty) {
+                        _nameCtrl.text = 'Predict ${t.column}';
+                      }
+                      _objCtrl.text =
+                          'Train a ${t.taskType} model targeting column "${t.column}" optimizing ${t.recommendedMetric}.';
+                    });
+                  },
+                ),
+            ]),
+          ],
           const SizedBox(height: 12),
           ZTextField(
             label: 'ML objective',
-            hint: 'e.g. Predict the label column and compare models by macro F1',
+            hint: 'Describe target column, task type (classification, regression, clustering), and primary metric...',
             controller: _objCtrl,
             maxLines: 2,
             height: 70,
           ),
           const SizedBox(height: 14),
-          Row(children: [
-            ZButton(label: 'Launch AutoML Experiment', icon: Icons.play_arrow_rounded, loading: _creating, onPressed: _creating ? null : _createExperiment),
-          ]),
+          Align(alignment: Alignment.centerLeft, child: ZButton(
+              label: 'Launch AutoML experiment',
+              icon: Icons.play_arrow_rounded,
+              loading: _creating,
+              onPressed: _creating ? null : _createExperiment,
+          )),
         ],
       ]),
-    );
-  }
-
-  Future<void> _previewDataset(AppState state, String datasetId) async {
-    final preview = state.api.preview(datasetId);
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Dataset preview'),
-        content: SizedBox(
-          width: 480,
-          child: FutureBuilder<DatasetPreview>(
-            future: preview,
-            builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                final error = snapshot.error;
-                return Text(error is ApiException ? error.message : 'Could not load the dataset preview.');
-              }
-              final data = snapshot.data;
-              if (data == null) return const LinearProgressIndicator();
-              return SingleChildScrollView(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                  Text('${fmtInt(data.rows)} rows · ${fmtInt(data.columns)} columns'),
-                  const SizedBox(height: 12),
-                  for (final name in data.columnNames)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: Text(name),
-                      subtitle: Text(data.dtypes[name] ?? 'Type unavailable'),
-                    ),
-                ]),
-              );
-            },
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close')),
-        ],
-      ),
     );
   }
 
@@ -388,18 +387,18 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     final z = context.z;
     return ZCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SectionHeader('Experiment History', subtitle: '${_experiments.length} run(s)'),
+        SectionHeader('Experiment history', subtitle: '${_experiments.length} run(s)', size: 16),
         const SizedBox(height: 12),
         for (final exp in _experiments)
           InkWell(
             onTap: () => _select(exp.id),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(ZRadii.md),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               margin: const EdgeInsets.only(bottom: 6),
               decoration: BoxDecoration(
                 color: _selected?.id == exp.id ? z.brandSoft : z.surface2,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(ZRadii.md),
                 border: Border.all(color: _selected?.id == exp.id ? z.brand : z.border),
               ),
               child: Row(children: [
@@ -408,15 +407,15 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
                     Text(exp.name, style: TextStyle(color: z.text, fontWeight: FontWeight.w600, fontSize: 14)),
                     const SizedBox(height: 2),
                     Text(
-                      '${exp.taskType ?? 'Pending task'} · ${exp.targetColumn ?? 'Target pending'} · ${fmtRelative(exp.createdAt)}',
+                      '${exp.taskType ?? 'Detecting task'} · ${exp.targetColumn ?? 'Target pending'} · ${fmtRelative(exp.createdAt)}',
                       style: TextStyle(color: z.textMuted, fontSize: 12.5),
                     ),
                   ]),
                 ),
-                if (exp.currentNode != null)
+                if (exp.currentNode != null && !exp.isTerminal)
                   Padding(
                     padding: const EdgeInsets.only(right: 10),
-                    child: Text(exp.currentNode!, style: TextStyle(color: z.textFaint, fontSize: 12)),
+                    child: Tag(exp.currentNode!),
                   ),
                 Pill(exp.status, tone: _statusTone(exp.status)),
               ]),
@@ -426,36 +425,44 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     );
   }
 
-  Widget _detailCard(BuildContext context, MlExperiment exp) {
-    final z = context.z;
+  Widget _detailCard(BuildContext context, MlExperiment exp, ZColors z) {
+    final trace = (_logs?['trace'] as List? ?? []).map((e) => e.toString()).toList();
     return ZCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SectionHeader(
           exp.name,
-          subtitle: exp.objective,
-          trailing: Wrap(spacing: 8, children: [
+          subtitle: 'Thread: ${exp.threadId} · ${exp.objective}',
+          trailing: Wrap(spacing: 8, runSpacing: 8, children: [
             Pill(exp.status, tone: _statusTone(exp.status)),
+            if (exp.status == 'Completed') ...[
+              ZButton(
+                label: 'Report (.md)',
+                icon: Icons.description_outlined,
+                style: ZButtonStyle.outline,
+                height: 34,
+                loading: _downloading,
+                onPressed: _downloading ? null : () => _downloadReport(exp, pdf: false),
+              ),
+              ZButton(
+                label: 'Report (PDF)',
+                icon: Icons.picture_as_pdf_outlined,
+                style: ZButtonStyle.secondary,
+                height: 34,
+                loading: _downloading,
+                onPressed: _downloading ? null : () => _downloadReport(exp, pdf: true),
+              ),
+            ],
             if (!exp.isTerminal)
               ZButton(label: 'Cancel', style: ZButtonStyle.danger, height: 34, loading: _acting, onPressed: _acting ? null : _cancel),
             if (exp.status == 'Failed')
               ZButton(label: 'Retry failed stage', style: ZButtonStyle.outline, height: 34, loading: _acting, onPressed: _acting ? null : _resumeFailed),
           ]),
         ),
-        if (exp.taskType != null || exp.targetColumn != null || exp.currentNode != null) ...[
-          const SizedBox(height: 12),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            if (exp.taskType != null) Tag(exp.taskType!),
-            if (exp.targetColumn != null) Tag('Target: ${exp.targetColumn}'),
-            if (exp.currentNode != null) Tag('Stage: ${exp.currentNode}'),
-          ]),
-        ],
+        const SizedBox(height: 14),
+        _stageStepper(context, exp, trace),
         if (exp.errorMessage != null) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: z.errorBg, borderRadius: BorderRadius.circular(10)),
-            child: Text(exp.errorMessage!, style: TextStyle(color: z.errorFg, fontSize: 13)),
-          ),
+          const SizedBox(height: 14),
+          ErrorBanner(exp.errorMessage!),
         ],
         if (exp.isWaitingApproval) ...[
           const SizedBox(height: 16),
@@ -473,6 +480,46 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     );
   }
 
+  Widget _stageStepper(BuildContext context, MlExperiment exp, List<String> trace) {
+    final z = context.z;
+    const stages = [
+      ('assess', 'Assess'),
+      ('plan', 'Plan'),
+      ('train', 'Train'),
+      ('evaluate', 'Evaluate'),
+      ('critic', 'Critic'),
+      ('export', 'Export'),
+    ];
+    final joinedTrace = trace.join(',').toLowerCase();
+    final cur = (exp.currentNode ?? '').toLowerCase();
+    return Wrap(spacing: 8, runSpacing: 8, children: [
+      for (final st in stages)
+        Builder(builder: (_) {
+          final done = exp.status == 'Completed' || joinedTrace.contains(st.$1);
+          final active = !exp.isTerminal && cur.contains(st.$1);
+          final bg = done ? z.successBg : (active ? z.brandSoft : z.surface2);
+          final fg = done ? z.successFg : (active ? z.brand : z.textMuted);
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(ZRadii.full),
+              border: Border.all(color: active ? z.brand : z.border),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(
+                done ? Icons.check_circle_rounded : (active ? Icons.sync_rounded : Icons.radio_button_unchecked_rounded),
+                size: 14,
+                color: fg,
+              ),
+              const SizedBox(width: 6),
+              Text(st.$2, style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w600)),
+            ]),
+          );
+        }),
+    ]);
+  }
+
   Widget _approvalPanel(BuildContext context, Map<String, dynamic> interrupt) {
     final z = context.z;
     final kind = interrupt['kind']?.toString() ?? 'approval';
@@ -481,7 +528,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
       final questions = (interrupt['questions'] as List? ?? []).map((e) => e.toString()).toList();
       return Container(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: z.warnBg, borderRadius: BorderRadius.circular(12), border: Border.all(color: z.warnFg.withValues(alpha: 0.4))),
+        decoration: BoxDecoration(color: z.warnBg, borderRadius: BorderRadius.circular(ZRadii.md), border: Border.all(color: z.warnFg.withValues(alpha: 0.4))),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text('Clarification Needed (${interrupt['stage'] ?? 'PipeMind'})', style: heading(15, color: z.warnFg)),
           const SizedBox(height: 10),
@@ -516,7 +563,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     if (kind == 'assessment_approval') {
       return Container(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: z.warnBg, borderRadius: BorderRadius.circular(12), border: Border.all(color: z.warnFg.withValues(alpha: 0.4))),
+        decoration: BoxDecoration(color: z.warnBg, borderRadius: BorderRadius.circular(ZRadii.md), border: Border.all(color: z.warnFg.withValues(alpha: 0.4))),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text('Approve Task & Target Assessment', style: heading(15, color: z.warnFg)),
           const SizedBox(height: 8),
@@ -524,7 +571,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
           Text('Task type: ${interrupt['task_type'] ?? ''} · Target column: ${interrupt['target_column'] ?? ''}'),
           if (interrupt['target_source'] != null) Text('Target source: ${interrupt['target_source']}'),
           const SizedBox(height: 10),
-          ZTextField(label: 'Optional correction (only if declining)', controller: _correctionCtrl, hint: 'e.g. Use column churned instead of exited'),
+          ZTextField(label: 'Optional correction (only if declining)', controller: _correctionCtrl, hint: 'e.g. Use column target_b instead'),
           const SizedBox(height: 12),
           Wrap(spacing: 10, children: [
             ZButton(label: 'Approve & Continue', loading: _acting, onPressed: _acting ? null : () => _approve(approved: true)),
@@ -551,7 +598,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
       final eligible = (interrupt['eligible_models'] as List? ?? []).join(', ');
       return Container(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: z.warnBg, borderRadius: BorderRadius.circular(12), border: Border.all(color: z.warnFg.withValues(alpha: 0.4))),
+        decoration: BoxDecoration(color: z.warnBg, borderRadius: BorderRadius.circular(ZRadii.md), border: Border.all(color: z.warnFg.withValues(alpha: 0.4))),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text('Optional Bounded Hyperparameter Optimization', style: heading(15, color: z.warnFg)),
           const SizedBox(height: 8),
@@ -565,11 +612,10 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
       );
     }
 
-    // final_approval
     final fr = interrupt['final_result'] is Map ? Map<String, dynamic>.from(interrupt['final_result'] as Map) : <String, dynamic>{};
     return Container(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(color: z.brandSoft, borderRadius: BorderRadius.circular(12), border: Border.all(color: z.brand)),
+      decoration: BoxDecoration(color: z.brandSoft, borderRadius: BorderRadius.circular(ZRadii.md), border: Border.all(color: z.brand)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Text('Final Model Approval & Pipeline Export', style: heading(15, color: z.text)),
         const SizedBox(height: 8),
@@ -589,33 +635,33 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
   }
 
   Widget _resultsPanel(BuildContext context, Map<String, dynamic> res) {
-    final z = context.z;
     final models = (res['models'] as List? ?? []).whereType<Map>().toList();
     final metric = res['primary_metric']?.toString() ?? 'score';
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       SectionHeader(
-        'Model Leaderboard',
+        'Model leaderboard',
         subtitle: 'Best: ${res['best_model_name']} · $metric = ${res['best_metric_value']} (held-out test: ${res['best_test_metric_value'] ?? 'N/A'})',
         size: 16,
         trailing: ZButton(label: 'Open Models', style: ZButtonStyle.outline, height: 34, onPressed: () => context.read<AppState>().go(AppRoute.models)),
       ),
-      const SizedBox(height: 8),
-      for (final m in models)
-        Container(
-          margin: const EdgeInsets.only(bottom: 6),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(color: z.surface2, borderRadius: BorderRadius.circular(8), border: Border.all(color: z.border)),
-          child: Row(children: [
-            Expanded(
-              child: Text('${m['model_name']} (${m['algorithm']})', style: TextStyle(color: z.text, fontWeight: FontWeight.w600)),
-            ),
-            Text('${m['metrics']?[metric] ?? ''}', style: TextStyle(color: z.textMuted, fontSize: 13)),
-            if (m['model_id'] == res['best_model_id']) ...[
-              const SizedBox(width: 8),
-              const Pill('Selected', tone: Tone.success),
+      const SizedBox(height: 10),
+      ZTable(
+        minWidth: 520,
+        columns: ['Candidate model', 'Algorithm', metric, 'Status'],
+        numericColumns: const {2},
+        rows: [
+          for (final m in models)
+            [
+              Text('${m['model_name']}', style: cellText(context, strong: true)),
+              Tag('${m['algorithm']}'),
+              Text('${m['metrics']?[metric] ?? '—'}', style: cellText(context)),
+              if (m['model_id'] == res['best_model_id'])
+                const Pill('Selected', tone: Tone.success)
+              else
+                const Pill('Candidate', tone: Tone.neutral),
             ],
-          ]),
-        ),
+        ],
+      ),
     ]);
   }
 
@@ -623,13 +669,13 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     final z = context.z;
     final trace = (logs['trace'] as List? ?? []).map((e) => e.toString()).toList();
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const SectionHeader('Execution Trace', size: 15),
+      const SectionHeader('Execution trace', size: 15),
       const SizedBox(height: 6),
       Container(
         padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(color: z.surface2, borderRadius: BorderRadius.circular(8), border: Border.all(color: z.border)),
+        decoration: BoxDecoration(color: z.surface2, borderRadius: BorderRadius.circular(ZRadii.md), border: Border.all(color: z.border)),
         child: SelectableText(
-          trace.isEmpty ? 'No stages recorded yet.' : trace.join(' -> '),
+          trace.isEmpty ? 'No stages recorded yet.' : trace.join(' → '),
           style: TextStyle(color: z.textSecondary, fontSize: 12.5, fontFamily: 'monospace'),
         ),
       ),

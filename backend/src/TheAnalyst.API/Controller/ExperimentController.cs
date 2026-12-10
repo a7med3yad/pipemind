@@ -109,6 +109,20 @@ public class ExperimentController : ControllerBase
         return Ok(logs);
     }
 
+    [HttpGet("{id:guid}/report")]
+    public async Task<IActionResult> DownloadMarkdownReport(Guid id, CancellationToken ct)
+    {
+        var (bytes, contentType, fileName) = await _experiments.DownloadReportAsync(GetUserId(), id, "report_md", ct);
+        return File(bytes, contentType, fileName);
+    }
+
+    [HttpGet("{id:guid}/report/pdf")]
+    public async Task<IActionResult> DownloadPdfReport(Guid id, CancellationToken ct)
+    {
+        var (bytes, contentType, fileName) = await _experiments.DownloadReportAsync(GetUserId(), id, "report_pdf", ct);
+        return File(bytes, contentType, fileName);
+    }
+
     private Guid GetUserId() =>
         Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub")!);
 

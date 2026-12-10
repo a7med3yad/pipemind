@@ -18,6 +18,13 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+class CopilotStreamEvent {
+  CopilotStreamEvent({this.delta, this.done = false, this.message});
+  final String? delta;
+  final bool done;
+  final ChatMessage? message;
+}
+
 /// Binary download from the API.
 class DownloadedFile {
   DownloadedFile(this.bytes, this.fileName, this.contentType);
@@ -202,6 +209,10 @@ class ZAnalystApi {
     }
   }
 
+  /// GET /api/v1/capabilities — discover supported analytical & AutoML capabilities.
+  Future<CapabilitiesReport> getCapabilities() async =>
+      CapabilitiesReport.fromJson(Map<String, dynamic>.from(await _send('GET', '/api/v1/capabilities') as Map));
+
   // ───────────────────────── Auth ─────────────────────────
 
   /// POST /api/v1/auth/register
@@ -282,6 +293,27 @@ class ZAnalystApi {
   /// GET /api/v1/datasets/{id}/versions/{versionId}
   Future<DatasetVersion> version(String id, String versionId) async =>
       DatasetVersion.fromJson(await _send('GET', '/api/v1/datasets/$id/versions/$versionId'));
+
+  /// GET /api/v1/datasets/{id}/jobs
+  Future<List<ProcessingJob>> listJobs(String id) async =>
+      ((await _send('GET', '/api/v1/datasets/$id/jobs')) as List)
+          .map((e) => ProcessingJob.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+
+  /// POST /api/v1/datasets/{id}/distributions
+  Future<DistributionsReport> getDistributions(String id, {List<String>? columns, int bins = 10}) async =>
+      DistributionsReport.fromJson(Map<String, dynamic>.from(
+        await _send('POST', '/api/v1/datasets/$id/distributions', body: {
+          if (columns != null) 'columns': columns,
+          'bins': bins,
+        }) as Map,
+      ));
+
+  /// GET /api/v1/datasets/{id}/recommendations
+  Future<DatasetRecommendations> getRecommendations(String id) async =>
+      DatasetRecommendations.fromJson(Map<String, dynamic>.from(
+        await _send('GET', '/api/v1/datasets/$id/recommendations') as Map,
+      ));
 
   /// GET /api/v1/datasets/{id}/download
   Future<DownloadedFile> downloadDataset(String id, String fallbackName) => _download('/api/v1/datasets/$id/download', fallbackName);
@@ -423,6 +455,66 @@ class ZAnalystApi {
   Future<ChatMessage> sendMessage(String id, String content) async =>
       ChatMessage.fromJson(await _send('POST', '/api/v1/conversations/$id/messages', body: {'content': content}));
 
+  /// POST /api/v1/conversations/{id}/messages/stream — streams SSE assistant reply deltas.
+  Stream<CopilotStreamEvent> streamMessage(String id, String content) async* {
+    if (token != null && tokenExpiresAt?.isBefore(DateTime.now()) == true) {
+      if (!await _tryRefresh()) {
+        onUnauthorized?.call();
+        throw ApiException(401, 'Your session has expired. Please sign in again.');
+      }
+    }
+
+    Future<http.StreamedResponse> openStream() {
+      final req = http.Request('POST', _uri('/api/v1/conversations/$id/messages/stream'))
+        ..headers.addAll({
+          'Accept': 'text/event-stream',
+          'Content-Type': 'application/json',
+          if (token != null) 'Authorization': 'Bearer $token',
+        })
+        ..body = jsonEncode({'content': content});
+      return _http.send(req).timeout(_timeout);
+    }
+
+    var streamed = await openStream();
+    if (streamed.statusCode == 401 && token != null && await _tryRefresh()) {
+      await streamed.stream.drain<void>();
+      streamed = await openStream();
+    }
+    if (streamed.statusCode == 401) onUnauthorized?.call();
+    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+      final res = await http.Response.fromStream(streamed);
+      throw ApiException(res.statusCode, _errorMessage(res));
+    }
+
+    var buffer = '';
+    await for (final chunk in streamed.stream.transform(utf8.decoder)) {
+      buffer += chunk;
+      while (true) {
+        final nl = buffer.indexOf('\n');
+        if (nl < 0) break;
+        final line = buffer.substring(0, nl).trimRight();
+        buffer = buffer.substring(nl + 1);
+        if (!line.startsWith('data: ')) continue;
+        final raw = line.substring(6).trim();
+        if (raw.isEmpty) continue;
+        try {
+          final json = jsonDecode(raw);
+          if (json is Map<String, dynamic>) {
+            if (json['delta'] != null) {
+              yield CopilotStreamEvent(delta: json['delta'].toString());
+            } else if (json['done'] == true) {
+              final msgMap = json['message'];
+              yield CopilotStreamEvent(
+                done: true,
+                message: msgMap is Map ? ChatMessage.fromJson(Map<String, dynamic>.from(msgMap)) : null,
+              );
+            }
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
   // ───────────────────────── Agent ─────────────────────────
 
   /// POST /api/v1/agent/runs
@@ -526,6 +618,14 @@ class ZAnalystApi {
   /// GET /api/v1/experiments/{id}/logs
   Future<Map<String, dynamic>> getExperimentLogs(String id) async => Map<String, dynamic>.from(await _send('GET', '/api/v1/experiments/$id/logs') as Map);
 
+  /// GET /api/v1/experiments/{id}/report
+  Future<DownloadedFile> downloadExperimentReportMd(String id, String fallbackName) =>
+      _download('/api/v1/experiments/$id/report', fallbackName);
+
+  /// GET /api/v1/experiments/{id}/report/pdf
+  Future<DownloadedFile> downloadExperimentReportPdf(String id, String fallbackName) =>
+      _download('/api/v1/experiments/$id/report/pdf', fallbackName);
+
   // ───────────────────────── ML Models ─────────────────────────
 
   /// GET /api/v1/models
@@ -540,4 +640,20 @@ class ZAnalystApi {
 
   /// GET /api/v1/models/{id}/download
   Future<DownloadedFile> downloadModel(String id, String fallbackName) => _download('/api/v1/models/$id/download', fallbackName);
+
+  /// POST /api/v1/models/{id}/predict
+  Future<ModelPredictionResult> predictModel(String id, List<Map<String, dynamic>> records) async =>
+      ModelPredictionResult.fromJson(Map<String, dynamic>.from(
+        await _send('POST', '/api/v1/models/$id/predict', body: {'records': records}) as Map,
+      ));
+
+  /// POST /api/v1/models/{id}/validate
+  Future<ArtifactValidationReport> validateModel(String id) async =>
+      ArtifactValidationReport.fromJson(Map<String, dynamic>.from(
+        await _send('POST', '/api/v1/models/$id/validate') as Map,
+      ));
+
+  /// GET /api/v1/models/{id}/report/pdf
+  Future<DownloadedFile> downloadModelReportPdf(String id, String fallbackName) =>
+      _download('/api/v1/models/$id/report/pdf', fallbackName);
 }

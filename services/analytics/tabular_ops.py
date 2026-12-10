@@ -566,3 +566,247 @@ def forecast_monthly(df: pd.DataFrame, req: dict[str, Any]) -> dict[str, Any]:
         "patterns": patterns,
         "warnings": warnings,
     }
+
+
+def _clean_cell(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, (bool, np.bool_)):
+        return bool(val)
+    if isinstance(val, (int, np.integer)):
+        return int(val)
+    if isinstance(val, (float, np.floating)):
+        f = float(val)
+        return None if (math.isnan(f) or math.isinf(f)) else f
+    if isinstance(val, pd.Timestamp):
+        return None if pd.isna(val) else val.isoformat()
+    if pd.isna(val):
+        return None
+    return str(val)
+
+
+def preview_dataframe(df: pd.DataFrame, *, page: int = 1, page_size: int = 25) -> dict[str, Any]:
+    """Return paginated, JSON-safe sample rows and dtypes for any tabular dataset."""
+    safe_page = max(1, int(page))
+    safe_size = max(1, min(100, int(page_size)))
+    total_rows = int(len(df))
+    start = (safe_page - 1) * safe_size
+    end = start + safe_size
+    slice_df = df.iloc[start:end]
+
+    cols = [str(c) for c in df.columns]
+    dtypes = {str(c): str(df[c].dtype) for c in df.columns}
+    rows: list[dict[str, Any]] = []
+    for _, row in slice_df.iterrows():
+        rows.append({c: _clean_cell(row[c]) for c in cols})
+
+    return {
+        "total_rows": total_rows,
+        "total_columns": len(cols),
+        "page": safe_page,
+        "page_size": safe_size,
+        "has_next": end < total_rows,
+        "column_names": cols,
+        "dtypes": dtypes,
+        "rows": rows,
+    }
+
+
+def compute_distributions(df: pd.DataFrame, req: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Compute numeric histograms + quantiles and categorical frequencies for any dataset."""
+    req = req or {}
+    bins = max(3, min(25, int(req.get("bins") or 10)))
+    req_cols = req.get("columns")
+    target_cols = (
+        [c for c in req_cols if c in df.columns]
+        if isinstance(req_cols, list) and req_cols
+        else list(df.columns)
+    )
+
+    numeric_dists: list[dict[str, Any]] = []
+    categorical_dists: list[dict[str, Any]] = []
+
+    for col in target_cols:
+        s = df[col]
+        col_type, _ = _infer_col_type(s, col)
+        if col_type == "numeric" and len(numeric_dists) < 12:
+            num = pd.to_numeric(s, errors="coerce").dropna()
+            if num.empty:
+                continue
+            arr = num.to_numpy(dtype=float)
+            counts, edges = np.histogram(arr, bins=bins)
+            hist_bins = [
+                {
+                    "start": round(float(edges[i]), 4),
+                    "end": round(float(edges[i + 1]), 4),
+                    "count": int(counts[i]),
+                }
+                for i in range(len(counts))
+            ]
+            numeric_dists.append({
+                "column": col,
+                "count": int(len(num)),
+                "missing_count": int(s.isna().sum()),
+                "min": _clean_float(num.min()),
+                "q25": _clean_float(num.quantile(0.25)),
+                "median": _clean_float(num.median()),
+                "q75": _clean_float(num.quantile(0.75)),
+                "max": _clean_float(num.max()),
+                "mean": _clean_float(num.mean()),
+                "std": _clean_float(num.std()),
+                "skewness": _clean_float(num.skew()) if len(num) >= 3 else None,
+                "bins": hist_bins,
+            })
+        elif col_type != "numeric" and len(categorical_dists) < 12:
+            total = max(len(s), 1)
+            vc = s.dropna().astype(str).value_counts().head(12)
+            categorical_dists.append({
+                "column": col,
+                "type": col_type,
+                "unique_count": int(s.nunique(dropna=True)),
+                "missing_count": int(s.isna().sum()),
+                "top_values": [
+                    {
+                        "label": str(k),
+                        "count": int(v),
+                        "percentage": round(float(v) / total * 100.0, 2),
+                    }
+                    for k, v in vc.items()
+                ],
+            })
+
+    return {
+        "numeric": numeric_dists,
+        "categorical": categorical_dists,
+    }
+
+
+def analyze_dataset_recommendations(
+    df: pd.DataFrame,
+    profile: dict[str, Any] | None = None,
+    quality: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Generate domain-independent analytical operation & ML target recommendations from schema."""
+    prof = profile or profile_dataframe(df)
+    qual = quality or assess_quality(df)
+    cols_meta = prof.get("columns") or {}
+    row_count = int(prof.get("row_count") or len(df))
+
+    numeric_cols: list[str] = []
+    categorical_cols: list[str] = []
+    datetime_cols: list[str] = []
+    boolean_cols: list[str] = []
+    identifier_cols: list[str] = []
+    candidate_targets: list[dict[str, Any]] = []
+
+    for cname, cdata in cols_meta.items():
+        ctype = str(cdata.get("type") or "unknown")
+        role = cdata.get("semantic_role")
+        is_const = bool(cdata.get("is_constant"))
+        unique_cnt = int(cdata.get("unique_count") or 0)
+
+        if role == "identifier":
+            identifier_cols.append(cname)
+        elif role == "datetime" or ctype == "datetime":
+            datetime_cols.append(cname)
+        elif ctype == "boolean":
+            boolean_cols.append(cname)
+        elif ctype == "numeric":
+            numeric_cols.append(cname)
+        else:
+            categorical_cols.append(cname)
+
+        if is_const or role == "identifier" or role == "datetime" or ctype == "datetime":
+            continue
+        if ctype == "boolean" or (ctype == "categorical" and 2 <= unique_cnt <= 20):
+            candidate_targets.append({
+                "column": cname,
+                "task_type": "classification",
+                "recommended_metric": "roc_auc" if unique_cnt == 2 else "f1_macro",
+                "reason": f"{unique_cnt} distinct classes with no identifier role",
+            })
+        elif ctype == "numeric" and unique_cnt > 10:
+            candidate_targets.append({
+                "column": cname,
+                "task_type": "regression",
+                "recommended_metric": "rmse",
+                "reason": f"Continuous numeric column ({unique_cnt} unique values)",
+            })
+        elif ctype == "numeric" and 2 <= unique_cnt <= 10:
+            candidate_targets.append({
+                "column": cname,
+                "task_type": "classification",
+                "recommended_metric": "roc_auc" if unique_cnt == 2 else "f1_macro",
+                "reason": f"Discrete numeric target with {unique_cnt} classes",
+            })
+
+    ops: list[dict[str, Any]] = [
+        {
+            "capability_id": "profiling_quality",
+            "title": "Profile & Data Quality Audit",
+            "available": True,
+            "reason": f"Quality score {qual.get('score', 'N/A')}/100 with {len(qual.get('issues') or [])} issue(s).",
+        },
+        {
+            "capability_id": "distributions",
+            "title": "Distribution Analysis",
+            "available": len(numeric_cols) + len(categorical_cols) > 0,
+            "reason": f"Analyze histograms and value frequencies across {len(numeric_cols)} numeric and {len(categorical_cols)} categorical columns.",
+        },
+    ]
+
+    if len(numeric_cols) >= 2:
+        ops.append({
+            "capability_id": "correlation",
+            "title": "Correlation Matrix",
+            "available": True,
+            "reason": f"{len(numeric_cols)} numeric columns available for pairwise correlation.",
+        })
+    if numeric_cols:
+        ops.append({
+            "capability_id": "anomalies",
+            "title": "Outlier & Anomaly Detection",
+            "available": True,
+            "reason": f"Detect IQR or z-score outliers across {len(numeric_cols)} numeric columns.",
+        })
+    if datetime_cols and numeric_cols and row_count >= 4:
+        ops.append({
+            "capability_id": "forecasting",
+            "title": "Monthly Time-Series Forecasting",
+            "available": True,
+            "reason": f"Date column '{datetime_cols[0]}' and numeric target '{numeric_cols[0]}' detected.",
+        })
+    if qual.get("issues"):
+        ops.append({
+            "capability_id": "cleaning",
+            "title": "Data Cleaning Plan",
+            "available": True,
+            "reason": f"{len(qual['issues'])} quality issue(s) can be reviewed and cleaned safely.",
+        })
+    if candidate_targets and row_count >= 20:
+        ops.append({
+            "capability_id": "automl",
+            "title": "AutoML Model Training",
+            "available": True,
+            "reason": f"{len(candidate_targets)} candidate target column(s) suitable for supervised ML.",
+        })
+
+    return {
+        "row_count": row_count,
+        "column_count": int(prof.get("column_count") or len(df.columns)),
+        "quality_score": qual.get("score"),
+        "column_roles": {
+            "numeric": numeric_cols,
+            "categorical": categorical_cols,
+            "datetime": datetime_cols,
+            "boolean": boolean_cols,
+            "identifier": identifier_cols,
+        },
+        "suggested_defaults": {
+            "date_column": datetime_cols[0] if datetime_cols else None,
+            "group_by": categorical_cols[0] if categorical_cols else (boolean_cols[0] if boolean_cols else None),
+            "value_columns": numeric_cols[:5],
+        },
+        "candidate_targets": candidate_targets[:8],
+        "recommended_operations": ops,
+    }
