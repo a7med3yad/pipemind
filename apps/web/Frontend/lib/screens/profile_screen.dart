@@ -184,7 +184,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final s = context.watch<AppState>();
     final d = s.currentDataset;
     return AppShell(
-      breadcrumb: d == null ? 'Profile & quality' : '${s.moduleOf(d).title} / ${d.originalFileName}',
+      breadcrumb: d == null ? 'Profile & quality' : 'Profile & quality / ${d.originalFileName}',
       title: 'Dataset profile & quality',
       actions: [
         if (d != null)
@@ -195,7 +195,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             onPressed: () => s.openExperiments(datasetId: d.id),
           ),
       ],
-      below: const WorkflowStepper(current: 3),
+      below: const WorkflowStepper(current: 2),
       mobile: MobileChrome(
         title: 'Data quality',
         subtitle: d?.originalFileName,

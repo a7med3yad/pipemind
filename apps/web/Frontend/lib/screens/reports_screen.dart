@@ -75,10 +75,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
       setState(() => _dash = s.dashboards[d.id]);
       return;
     }
-    final mapping = s.mappingFor(d.id);
+    final mapping = s.mappingFor(d.id) ?? (d.profile != null ? defaultMappingFromProfile(d.profile!) : null);
     if (mapping == null) return;
     try {
-      final data = await DashboardEngine(s.api, d, s.moduleOf(d), mapping, s.currency).build();
+      final data = await DashboardEngine(s.api, d, mapping, s.currency).build();
       s.dashboards[d.id] = data;
       if (mounted) setState(() => _dash = data);
     } on ApiException {
@@ -141,7 +141,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final d = s.currentDataset;
     if (d == null) return;
     final z = context.z;
-    final title = TextEditingController(text: '${fmtDate(DateTime.now())} ${s.moduleOf(d).label} performance');
+    final title = TextEditingController(text: '${fmtDate(DateTime.now())} ${d.name} report');
     final desc = TextEditingController();
     var format = 'Html';
     var anomalies = true;
@@ -395,12 +395,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Widget _article(BuildContext context, AppState s, Report r) {
     final z = context.z;
     final d = s.currentDataset;
-    final module = d == null ? s.module : s.moduleOf(d);
     final dash = _dash;
     return ZCard(
       padding: const EdgeInsets.symmetric(horizontal: 44, vertical: 36),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('${module.label.toUpperCase()} ANALYTICS · AUTO-GENERATED', style: TextStyle(color: module.accent, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
+        Text('ANALYTICS REPORT · AUTO-GENERATED', style: TextStyle(color: z.link, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
         const SizedBox(height: 8),
         Text(r.title, style: heading(30, color: z.text)),
         const SizedBox(height: 6),

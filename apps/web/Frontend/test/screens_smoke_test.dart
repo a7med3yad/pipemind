@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:project_de_finale_desktop_app/core/app_state.dart';
-import 'package:project_de_finale_desktop_app/core/modules.dart';
 import 'package:project_de_finale_desktop_app/core/theme.dart';
 import 'package:project_de_finale_desktop_app/main.dart';
 
@@ -43,14 +42,9 @@ void main() {
 
   testWidgets('every signed-in screen renders without layout errors', (tester) async {
     final s = await pumpApp(tester);
-    expect(find.textContaining('Choose an analytics module'), findsOneWidget);
+    expect(find.text('AutoML Experiments'), findsWidgets);
     for (final route in AppRoute.values) {
-      s.go(route, module: AnalyticsModule.sales);
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.pump(const Duration(milliseconds: 400));
-    }
-    for (final m in AnalyticsModule.values) {
-      s.go(AppRoute.dashboard, module: m);
+      s.go(route);
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump(const Duration(milliseconds: 400));
     }

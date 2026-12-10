@@ -1,227 +1,221 @@
-import 'package:flutter/material.dart';
+import '../models/models.dart';
 
-import 'theme.dart';
+enum FieldKind { date, numeric, category }
 
-enum AnalyticsModule { sales, hr, marketing }
+class DashboardField {
+  const DashboardField(
+    this.key,
+    this.label, {
+    required this.kind,
+    required this.hint,
+  });
 
-enum FieldKind { id, date, numeric, category, any }
-
-class ModuleField {
-  const ModuleField(this.key, this.label, {this.required = false, this.kind = FieldKind.any, this.synonyms = const []});
   final String key;
   final String label;
-  final bool required;
   final FieldKind kind;
-  final List<String> synonyms;
+  final String hint;
 }
 
 class KpiSpec {
-  const KpiSpec(this.name, this.fields, this.basis, {this.anyOf = false});
+  const KpiSpec(this.name, this.fields, this.basis, {this.alwaysReady = false});
   final String name;
 
-  /// Field keys the KPI needs (all of them unless [anyOf]).
+  /// Field keys the panel/KPI uses (any mapped key enables it unless empty).
   final List<String> fields;
   final String basis;
-  final bool anyOf;
+  final bool alwaysReady;
 }
 
-extension AnalyticsModuleX on AnalyticsModule {
-  String get label => switch (this) { AnalyticsModule.sales => 'Sales', AnalyticsModule.hr => 'HR', AnalyticsModule.marketing => 'Marketing' };
-  String get title => '$label Analytics';
-  String get tag => name;
+/// Generic analytical roles used to configure the Dashboard for any tabular dataset.
+/// All fields are optional — PipeMind auto-detects sensible defaults from the profile.
+const List<DashboardField> dashboardFields = [
+  DashboardField(
+    'dateColumn',
+    'Date / Time column',
+    kind: FieldKind.date,
+    hint: 'Used for time-series trends and period-over-period growth.',
+  ),
+  DashboardField(
+    'primaryMetric',
+    'Primary metric',
+    kind: FieldKind.numeric,
+    hint: 'Main numeric column summarized in KPIs and charts.',
+  ),
+  DashboardField(
+    'secondaryMetric',
+    'Secondary metric',
+    kind: FieldKind.numeric,
+    hint: 'Additional numeric column for comparison and summary tables.',
+  ),
+  DashboardField(
+    'groupBy',
+    'Group by (category)',
+    kind: FieldKind.category,
+    hint: 'Categorical column for bar breakdowns and summary tables.',
+  ),
+  DashboardField(
+    'secondaryGroup',
+    'Secondary category',
+    kind: FieldKind.category,
+    hint: 'Optional second category for distribution share charts.',
+  ),
+];
 
-  Color get accent => switch (this) { AnalyticsModule.sales => ZColors.sales, AnalyticsModule.hr => ZColors.hr, AnalyticsModule.marketing => ZColors.marketing };
-  Color get badge => switch (this) { AnalyticsModule.sales => ZColors.salesBadge, AnalyticsModule.hr => ZColors.hrBadge, AnalyticsModule.marketing => ZColors.marketingBadge };
-  Color soft(ZColors z) => switch (this) { AnalyticsModule.sales => z.salesSoft, AnalyticsModule.hr => z.hrSoft, AnalyticsModule.marketing => z.marketingSoft };
+const List<KpiSpec> dashboardCapabilities = [
+  KpiSpec('Dataset overview', [], 'Rows, columns & completeness', alwaysReady: true),
+  KpiSpec('Primary metric summary', ['primaryMetric'], 'Primary metric'),
+  KpiSpec('Metric comparison', ['secondaryMetric'], 'Secondary metric'),
+  KpiSpec('Time trend & growth', ['dateColumn'], 'Date / Time column'),
+  KpiSpec('Category breakdown', ['groupBy'], 'Group by (category)'),
+  KpiSpec('Distribution share', ['secondaryGroup', 'groupBy'], 'Category column'),
+];
 
-  IconData get icon => switch (this) {
-        AnalyticsModule.sales => Icons.trending_up_rounded,
-        AnalyticsModule.hr => Icons.groups_outlined,
-        AnalyticsModule.marketing => Icons.campaign_outlined,
-      };
+const List<String> copilotSuggestions = [
+  'Summarize this dataset',
+  'What are the key trends and patterns?',
+  'Which categories stand out?',
+  'Are there any anomalies or quality issues?',
+];
 
-  String get description => switch (this) {
-        AnalyticsModule.sales => 'Revenue, orders, products, regions and sales trends.',
-        AnalyticsModule.hr => 'Workforce, attendance, turnover, retention and hiring.',
-        AnalyticsModule.marketing => 'Campaigns, channels, leads, conversions and returns.',
-      };
+// ─────────────── Automatic column detection ───────────────
 
-  /// One-line summary used on the phone home screen.
-  String get shortDescription => switch (this) {
-        AnalyticsModule.sales => 'Revenue, orders, products',
-        AnalyticsModule.hr => 'Headcount, turnover, attendance',
-        AnalyticsModule.marketing => 'Leads, CTR, ROMI',
-      };
+final _idNameRe = RegExp(r'(^id$|_id$|^index$|uuid|guid|^key$)', caseSensitive: false);
+final _dateNameRe = RegExp(r'(date|time|timestamp|created|updated|month|year|day|week|period)', caseSensitive: false);
+final _preferredMetricRe = RegExp(
+  r'(amount|revenue|sales|total|price|value|cost|spend|profit|salary|income|score|rating|rate|count|qty|quantity|units|leads|clicks|conversions|charges|tenure)',
+  caseSensitive: false,
+);
 
-  List<String> get kpiChips => switch (this) {
-        AnalyticsModule.sales => ['Total Revenue', 'Total Orders', 'Avg Order Value', 'Sales Growth', 'Best-sellers', 'By Region'],
-        AnalyticsModule.hr => ['Headcount', 'Turnover Rate', 'Absenteeism', 'Attendance', 'Retention', 'Recruitment'],
-        AnalyticsModule.marketing => ['Total Leads', 'Reach', 'CTR', 'Conversion Rate', 'CPL / CAC', 'ROMI'],
-      };
-
-  List<ModuleField> get fields => switch (this) {
-        AnalyticsModule.sales => const [
-            ModuleField('orderId', 'Order ID', required: true, kind: FieldKind.id, synonyms: ['order id', 'orderid', 'order no', 'order number', 'invoice', 'invoice no', 'transaction id', 'so number']),
-            ModuleField('orderDate', 'Order date', required: true, kind: FieldKind.date, synonyms: ['order date', 'orderdate', 'date', 'invoice date', 'transaction date', 'sale date']),
-            ModuleField('amount', 'Sales amount', required: true, kind: FieldKind.numeric, synonyms: ['sales amount', 'total amount', 'revenue', 'sales', 'amount', 'total', 'net sales', 'line total', 'sales value']),
-            ModuleField('product', 'Product', kind: FieldKind.category, synonyms: ['product', 'product name', 'item', 'item name', 'sku', 'product id']),
-            ModuleField('quantity', 'Quantity', kind: FieldKind.numeric, synonyms: ['quantity', 'qty', 'units', 'units sold']),
-            ModuleField('unitPrice', 'Unit price', kind: FieldKind.numeric, synonyms: ['unit price', 'price', 'unitprice', 'selling price']),
-            ModuleField('category', 'Category', kind: FieldKind.category, synonyms: ['category', 'product category', 'segment', 'product line']),
-            ModuleField('region', 'Region', kind: FieldKind.category, synonyms: ['region', 'city', 'area', 'territory', 'branch', 'governorate', 'state', 'location']),
-            ModuleField('customer', 'Customer', kind: FieldKind.id, synonyms: ['customer', 'customer id', 'customer no', 'customer number', 'client', 'client id']),
-          ],
-        AnalyticsModule.hr => const [
-            ModuleField('employeeId', 'Employee ID', required: true, kind: FieldKind.id, synonyms: ['employee id', 'employeeid', 'emp id', 'employee no', 'staff id', 'employee number']),
-            ModuleField('department', 'Department', required: true, kind: FieldKind.category, synonyms: ['department', 'dept', 'division', 'team', 'business unit']),
-            ModuleField('status', 'Employment status', kind: FieldKind.any, synonyms: ['status', 'employment status', 'attrition', 'left', 'active', 'terminated']),
-            ModuleField('hireDate', 'Hire date', kind: FieldKind.date, synonyms: ['hire date', 'hiredate', 'join date', 'joining date', 'start date', 'date of joining']),
-            ModuleField('absenceDays', 'Absence days', kind: FieldKind.numeric, synonyms: ['absence days', 'absent days', 'absences', 'days absent', 'sick days', 'absence']),
-            ModuleField('scheduledDays', 'Scheduled days', kind: FieldKind.numeric, synonyms: ['scheduled days', 'working days', 'work days', 'scheduled']),
-            ModuleField('performance', 'Performance score', kind: FieldKind.numeric, synonyms: ['performance', 'performance score', 'rating', 'appraisal', 'performance rating']),
-            ModuleField('location', 'Location', kind: FieldKind.category, synonyms: ['location', 'office', 'site', 'city', 'branch']),
-          ],
-        AnalyticsModule.marketing => const [
-            ModuleField('campaign', 'Campaign', required: true, kind: FieldKind.category, synonyms: ['campaign', 'campaign name', 'campaign id']),
-            ModuleField('channel', 'Channel', required: true, kind: FieldKind.category, synonyms: ['channel', 'source', 'medium', 'platform', 'marketing channel']),
-            ModuleField('leads', 'Leads', required: true, kind: FieldKind.numeric, synonyms: ['leads', 'lead count', 'signups', 'total leads']),
-            ModuleField('impressions', 'Impressions', kind: FieldKind.numeric, synonyms: ['impressions', 'views', 'impr']),
-            ModuleField('clicks', 'Clicks', kind: FieldKind.numeric, synonyms: ['clicks', 'link clicks']),
-            ModuleField('reach', 'Reach', kind: FieldKind.numeric, synonyms: ['reach', 'people reached', 'audience']),
-            ModuleField('conversions', 'Conversions', kind: FieldKind.numeric, synonyms: ['conversions', 'converted', 'customers', 'purchases']),
-            ModuleField('spend', 'Spend', kind: FieldKind.numeric, synonyms: ['spend', 'cost', 'ad spend', 'amount spent', 'budget']),
-            ModuleField('revenue', 'Revenue', kind: FieldKind.numeric, synonyms: ['revenue', 'return', 'sales value', 'income', 'sales']),
-            ModuleField('newCustomers', 'New customers', kind: FieldKind.numeric, synonyms: ['new customers', 'newcustomers', 'acquired customers']),
-            ModuleField('date', 'Date / week', kind: FieldKind.date, synonyms: ['date', 'week', 'period', 'day', 'month']),
-          ],
-      };
-
-  List<KpiSpec> get kpis => switch (this) {
-        AnalyticsModule.sales => const [
-            KpiSpec('Total Revenue', ['amount'], 'Sales amount'),
-            KpiSpec('Total Orders', ['orderId'], 'Order ID'),
-            KpiSpec('Average Order Value', ['amount', 'orderId'], 'Revenue ÷ Orders'),
-            KpiSpec('Sales Growth Rate', ['orderDate', 'amount'], 'Order date + Sales amount'),
-            KpiSpec('Best / low-selling products', ['product'], 'Product + Quantity'),
-            KpiSpec('Sales by Region', ['region', 'amount'], 'Region'),
-            KpiSpec('Sales by Category', ['category', 'amount'], 'Category'),
-            KpiSpec('Customer purchasing behavior', ['customer'], 'Customer'),
-          ],
-        AnalyticsModule.hr => const [
-            KpiSpec('Total Employees', ['employeeId'], 'Employee ID'),
-            KpiSpec('Turnover Rate', ['status'], 'Employment status'),
-            KpiSpec('Retention Rate', ['status'], '1 − Turnover'),
-            KpiSpec('Absenteeism Rate', ['absenceDays', 'scheduledDays'], 'Absence ÷ Scheduled days'),
-            KpiSpec('Attendance Rate', ['absenceDays', 'scheduledDays'], '1 − Absenteeism'),
-            KpiSpec('Recruitment Rate', ['hireDate'], 'Hire date'),
-            KpiSpec('Headcount by department', ['department'], 'Department'),
-            KpiSpec('Performance by department', ['department', 'performance'], 'Performance score'),
-          ],
-        AnalyticsModule.marketing => const [
-            KpiSpec('Total Leads', ['leads'], 'Leads'),
-            KpiSpec('Campaign Reach', ['reach'], 'Reach'),
-            KpiSpec('Click-Through Rate', ['clicks', 'impressions'], 'Clicks ÷ Impressions'),
-            KpiSpec('Conversion Rate', ['conversions', 'leads'], 'Conversions ÷ Leads'),
-            KpiSpec('Cost Per Lead', ['spend', 'leads'], 'Spend ÷ Leads'),
-            KpiSpec('ROMI', ['revenue', 'spend'], '(Revenue − Spend) ÷ Spend'),
-            KpiSpec('Customer Acquisition Cost', ['spend', 'newCustomers'], 'Spend ÷ New customers'),
-            KpiSpec('Leads by channel', ['channel', 'leads'], 'Channel'),
-          ],
-      };
-
-  List<String> get copilotSuggestions => switch (this) {
-        AnalyticsModule.sales => ['Summarize this dashboard', 'Which products are underperforming?', 'Explain Average Order Value', 'Which region sells the most?'],
-        AnalyticsModule.hr => ['Summarize this dashboard', 'Which department has the most staff?', 'Explain the turnover rate', 'Where is absenteeism highest?'],
-        AnalyticsModule.marketing => ['Summarize this dashboard', 'Which channel is cheapest per lead?', 'Explain ROMI', 'Which campaign performs best?'],
-      };
-
-  String get workflowHint => switch (this) {
-        AnalyticsModule.sales => 'Sales fields we look for',
-        AnalyticsModule.hr => 'HR fields we look for',
-        AnalyticsModule.marketing => 'Marketing fields we look for',
-      };
+bool isLikelyIdentifier(ColumnProfile c) {
+  final role = (c.semanticRole ?? '').toLowerCase();
+  if (role == 'identifier') return true;
+  return _idNameRe.hasMatch(c.name.trim());
 }
 
-AnalyticsModule? moduleFromTag(String? tag) {
-  if (tag == null) return null;
-  for (final m in AnalyticsModule.values) {
-    if (m.tag == tag.toLowerCase()) return m;
-  }
-  return null;
+bool isLikelyDate(ColumnProfile c) {
+  final t = c.type.toLowerCase();
+  final role = (c.semanticRole ?? '').toLowerCase();
+  if (t == 'datetime' || role == 'datetime') return true;
+  if (!c.isNumeric && _dateNameRe.hasMatch(c.name)) return true;
+  return false;
 }
 
-/// The backend has no "module" concept, so the module is stored as a tag
-/// at the start of the dataset description: `[module:sales] …`.
-final _moduleTagRe = RegExp(r'^\[module:(\w+)\]\s*');
-
-AnalyticsModule? moduleFromDescription(String? description) {
-  if (description == null) return null;
-  final m = _moduleTagRe.firstMatch(description);
-  return moduleFromTag(m?.group(1));
-}
-
-String describeWithModule(AnalyticsModule module, String? userText) =>
-    '[module:${module.tag}]${(userText == null || userText.isEmpty) ? '' : ' $userText'}';
-
-String stripModuleTag(String? description) => description == null ? '' : description.replaceFirst(_moduleTagRe, '');
-
-// ─────────────── Automatic column matching ───────────────
-
-String _norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
-
-enum MatchQuality { exact, synonym, partial, none }
+enum MatchQuality { auto, partial, none }
 
 class FieldMatch {
-  FieldMatch(this.column, this.quality, [this.synonym]);
+  FieldMatch(this.column, this.quality);
   final String? column;
   final MatchQuality quality;
-  final String? synonym;
 }
 
-/// Suggests one dataset column per module field, each column used once.
-Map<String, FieldMatch> suggestMapping(AnalyticsModule module, List<String> columns, {Map<String, String> types = const {}}) {
+/// Automatically suggests generic dashboard roles for any dataset from its profile.
+Map<String, FieldMatch> suggestMappingFromProfile(DatasetProfile profile, {List<String>? columns}) {
+  final colNames = (columns != null && columns.isNotEmpty)
+      ? columns
+      : profile.columns.map((c) => c.name).toList();
+  final byName = {for (final c in profile.columns) c.name: c};
   final used = <String>{};
   final result = <String, FieldMatch>{};
-  final normCols = {for (final c in columns) c: _norm(c)};
 
-  bool typeOk(ModuleField f, String col) {
-    final t = (types[col] ?? '').toLowerCase();
-    if (t.isEmpty) return true;
-    if (f.kind == FieldKind.numeric) return t == 'numeric';
-    return true;
-  }
+  ColumnProfile? colProfile(String name) => byName[name];
 
-  // Pass 1: exact / synonym, pass 2: partial (contains).
-  for (final pass in [1, 2]) {
-    for (final f in module.fields) {
-      if (result.containsKey(f.key)) continue;
-      final targets = [f.label, ...f.synonyms];
-      for (final syn in targets) {
-        final ns = _norm(syn);
-        String? hit;
-        for (final c in columns) {
-          if (used.contains(c) || !typeOk(f, c)) continue;
-          final nc = normCols[c]!;
-          if (pass == 1 && nc == ns) {
-            hit = c;
-            break;
-          }
-          if (pass == 2 && ns.length >= 3 && (nc.contains(ns) || (nc.length >= 4 && ns.contains(nc)))) {
-            hit = c;
-            break;
-          }
-        }
-        if (hit != null) {
-          used.add(hit);
-          final q = pass == 2 ? MatchQuality.partial : (_norm(f.label) == ns ? MatchQuality.exact : MatchQuality.synonym);
-          result[f.key] = FieldMatch(hit, q, syn);
-          break;
-        }
-      }
+  // 1. Date / Time column
+  String? dateCol;
+  for (final name in colNames) {
+    final p = colProfile(name);
+    if (p != null && isLikelyDate(p)) {
+      dateCol = name;
+      break;
     }
   }
-  for (final f in module.fields) {
+  if (dateCol != null) {
+    used.add(dateCol);
+    result['dateColumn'] = FieldMatch(dateCol, MatchQuality.auto);
+  }
+
+  // 2. Numeric metrics (excluding constant & identifier columns first)
+  final numericCandidates = <ColumnProfile>[];
+  for (final name in colNames) {
+    if (used.contains(name)) continue;
+    final p = colProfile(name);
+    if (p != null && p.isNumeric && !p.isConstant) {
+      numericCandidates.add(p);
+    }
+  }
+  numericCandidates.sort((a, b) {
+    int score(ColumnProfile c) {
+      var s = 0;
+      if (!isLikelyIdentifier(c)) s += 100;
+      if ((c.semanticRole ?? '').toLowerCase() == 'currency') s += 40;
+      if (_preferredMetricRe.hasMatch(c.name)) s += 20;
+      if (c.missingPercentage < 20) s += 10;
+      if (c.uniqueCount > 1) s += 5;
+      return s;
+    }
+    return score(b).compareTo(score(a));
+  });
+
+  final nonIdNumeric = numericCandidates.where((c) => !isLikelyIdentifier(c)).toList();
+  final rankedNumeric = nonIdNumeric.isNotEmpty ? nonIdNumeric : numericCandidates;
+
+  if (rankedNumeric.isNotEmpty) {
+    final p1 = rankedNumeric.first;
+    used.add(p1.name);
+    result['primaryMetric'] = FieldMatch(p1.name, MatchQuality.auto);
+  }
+  if (rankedNumeric.length >= 2) {
+    final p2 = rankedNumeric[1];
+    used.add(p2.name);
+    result['secondaryMetric'] = FieldMatch(p2.name, MatchQuality.auto);
+  }
+
+  // 3. Categorical group-by columns (sweet-spot cardinality 2..25 first)
+  final catCandidates = <ColumnProfile>[];
+  for (final name in colNames) {
+    if (used.contains(name)) continue;
+    final p = colProfile(name);
+    if (p == null || p.isNumeric || p.isConstant) continue;
+    if (isLikelyDate(p) || isLikelyIdentifier(p)) continue;
+    if (p.uniqueCount < 2) continue;
+    catCandidates.add(p);
+  }
+  catCandidates.sort((a, b) {
+    int score(ColumnProfile c) {
+      var s = 0;
+      if (!c.isHighCardinality) s += 50;
+      if (c.uniqueCount >= 2 && c.uniqueCount <= 15) {
+        s += 40;
+      } else if (c.uniqueCount <= 30) {
+        s += 20;
+      }
+      if (c.missingPercentage < 20) s += 10;
+      return s;
+    }
+    return score(b).compareTo(score(a));
+  });
+
+  if (catCandidates.isNotEmpty) {
+    final g1 = catCandidates.first;
+    used.add(g1.name);
+    result['groupBy'] = FieldMatch(g1.name, g1.isHighCardinality ? MatchQuality.partial : MatchQuality.auto);
+  }
+  if (catCandidates.length >= 2) {
+    final g2 = catCandidates[1];
+    used.add(g2.name);
+    result['secondaryGroup'] = FieldMatch(g2.name, g2.isHighCardinality ? MatchQuality.partial : MatchQuality.auto);
+  }
+
+  for (final f in dashboardFields) {
     result.putIfAbsent(f.key, () => FieldMatch(null, MatchQuality.none));
   }
   return result;
+}
+
+/// Converts suggested or saved field mapping to a plain key -> column map.
+Map<String, String> defaultMappingFromProfile(DatasetProfile profile, {List<String>? columns}) {
+  final sug = suggestMappingFromProfile(profile, columns: columns);
+  return {
+    for (final e in sug.entries)
+      if (e.value.column != null) e.key: e.value.column!,
+  };
 }

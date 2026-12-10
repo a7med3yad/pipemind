@@ -8,7 +8,6 @@ import 'package:provider/provider.dart';
 import '../api/api_client.dart';
 import '../core/app_state.dart';
 import '../core/format.dart';
-import '../core/modules.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
 import '../widgets/mobile.dart';
@@ -95,7 +94,7 @@ class _UploadScreenState extends State<UploadScreen> {
     });
     try {
       final name = f.name.contains('.') ? f.name.substring(0, f.name.lastIndexOf('.')) : f.name;
-      final d = await s.api.uploadDataset(bytes: f.bytes, fileName: f.name, name: name, description: describeWithModule(s.module, null));
+      final d = await s.api.uploadDataset(bytes: f.bytes, fileName: f.name, name: name);
       s.selectDataset(d);
       if (!mounted) return;
       if (d.status == 'Failed') {
@@ -112,18 +111,17 @@ class _UploadScreenState extends State<UploadScreen> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
-    final m = s.module;
     return AppShell(
-      breadcrumb: '${m.title} / New analysis',
+      breadcrumb: 'Workspace / Upload dataset',
       title: 'Upload your dataset',
-      below: const WorkflowStepper(current: 2),
+      below: const WorkflowStepper(current: 1),
       mobile: MobileChrome(
         title: 'New analysis',
         leading: MobileLeading.close,
         onLeading: () => s.go(AppRoute.home),
         step: 1,
-        stepLabel: 'Choose module & file',
-        body: _mobileBody(context, s, m),
+        stepLabel: 'Upload dataset',
+        body: _mobileBody(context, s),
         bottomBar: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (_uploading) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Uploading and profiling…', textAlign: TextAlign.center, style: TextStyle(color: context.z.textMuted, fontSize: 13))),
           MobileButton(label: 'Check data quality', loading: _uploading, onPressed: _valid == null ? null : _upload),
@@ -131,8 +129,8 @@ class _UploadScreenState extends State<UploadScreen> {
       ),
       child: PageBody(children: [
         LayoutBuilder(builder: (context, c) {
-          final main = _main(context, s, m);
-          final aside = _aside(context, m);
+          final main = _main(context, s);
+          final aside = _aside(context);
           if (c.maxWidth < 900) return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [main, const SizedBox(height: 20), aside]);
           return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(flex: 2, child: main), const SizedBox(width: 24), SizedBox(width: 340, child: aside)]);
         }),
@@ -140,34 +138,9 @@ class _UploadScreenState extends State<UploadScreen> {
     );
   }
 
-  Widget _main(BuildContext context, AppState s, AnalyticsModule m) {
+  Widget _main(BuildContext context, AppState s) {
     final z = context.z;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      ZCard(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-        child: Row(children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(color: m.soft(z), borderRadius: BorderRadius.circular(10)),
-            child: Icon(m.icon, color: m.accent, size: 20),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Selected module', style: TextStyle(color: z.textMuted, fontSize: 12)),
-              Text(m.title, style: TextStyle(color: z.text, fontSize: 15, fontWeight: FontWeight.w600)),
-            ]),
-          ),
-          PopupMenuButton<AnalyticsModule>(
-            tooltip: 'Change module',
-            onSelected: s.setModule,
-            itemBuilder: (_) => [for (final x in AnalyticsModule.values) PopupMenuItem(value: x, child: Text(x.title, style: TextStyle(color: z.text)))],
-            child: Padding(padding: const EdgeInsets.all(6), child: Text('Change module', style: TextStyle(color: z.link, fontSize: 13, fontWeight: FontWeight.w600))),
-          ),
-        ]),
-      ),
-      const SizedBox(height: 20),
       DropTarget(
         onDragEntered: (_) => setState(() => _dragging = true),
         onDragExited: (_) => setState(() => _dragging = false),
@@ -223,13 +196,10 @@ class _UploadScreenState extends State<UploadScreen> {
   }
 
   /// Phone layout (design: MobileUpload).
-  Widget _mobileBody(BuildContext context, AppState s, AnalyticsModule m) {
+  Widget _mobileBody(BuildContext context, AppState s) {
     final z = context.z;
     Widget label(String t) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(t, style: TextStyle(color: z.textMuted, fontSize: 14, fontWeight: FontWeight.w600)));
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      label('Module'),
-      MobileSegmented<AnalyticsModule>(items: AnalyticsModule.values, selected: m, label: (x) => x.label, onSelect: s.setModule),
-      const SizedBox(height: 16),
       label('Pick a CSV or Excel file'),
       MobileCard(
         onTap: _uploading ? null : _browse,
@@ -266,10 +236,10 @@ class _UploadScreenState extends State<UploadScreen> {
             childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
             expandedCrossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (final t in [
+              for (final t in const [
                 'One header row with column names',
                 'One record per row',
-                '${m.fields.where((f) => f.required).map((f) => f.label).join(', ')} for core KPIs',
+                'Any numeric, categorical, or date columns are detected automatically',
               ])
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
@@ -371,7 +341,7 @@ class _UploadScreenState extends State<UploadScreen> {
     );
   }
 
-  Widget _aside(BuildContext context, AnalyticsModule m) {
+  Widget _aside(BuildContext context) {
     final z = context.z;
     Widget bullet(String t) => Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -387,19 +357,24 @@ class _UploadScreenState extends State<UploadScreen> {
           const SectionHeader('What works best', size: 16),
           const SizedBox(height: 14),
           bullet('One header row with column names'),
-          bullet('One record per row (e.g. one order line)'),
-          bullet('A date column to unlock trends & growth'),
-          bullet('Exports from ERP, HR or marketing tools are fine — no live connection needed'),
+          bullet('One record per row'),
+          bullet('Numeric columns for sums, averages & correlations'),
+          bullet('Any domain or tabular dataset works out of the box'),
         ]),
       ),
       const SizedBox(height: 16),
       ZCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          SectionHeader(m.workflowHint, size: 16),
+          const SectionHeader('Detected automatically', size: 16),
           const SizedBox(height: 14),
-          Wrap(spacing: 6, runSpacing: 6, children: [for (final f in m.fields) Tag(f.required ? '${f.label} *' : f.label)]),
+          const Wrap(spacing: 6, runSpacing: 6, children: [
+            Tag('Numeric metrics'),
+            Tag('Categories & groups'),
+            Tag('Date / Time'),
+            Tag('Identifiers'),
+          ]),
           const SizedBox(height: 12),
-          Text('* Required for core KPIs. Missing optional fields simply mark those KPIs unavailable.', style: TextStyle(color: z.textMuted, fontSize: 12.5, height: 1.45)),
+          Text('PipeMind profiles any CSV or Excel file and builds a custom dashboard automatically.', style: TextStyle(color: z.textMuted, fontSize: 12.5, height: 1.45)),
         ]),
       ),
     ]);

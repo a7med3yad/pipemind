@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/format.dart';
-import '../core/modules.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import '../widgets/common.dart';
@@ -20,10 +19,14 @@ class HomeScreen extends StatelessWidget {
     return AppShell(
       breadcrumb: 'Home',
       title: '${greeting()}, ${s.user?.firstName ?? ''}',
-      actions: [ZButton(label: 'New analysis', icon: Icons.add_rounded, onPressed: () => s.go(AppRoute.upload))],
+      actions: [
+        ZButton(label: 'New AutoML run', icon: Icons.science_outlined, style: ZButtonStyle.outline, onPressed: () => s.go(AppRoute.experiments)),
+        ZButton(label: 'Upload dataset', icon: Icons.upload_rounded, onPressed: () => s.go(AppRoute.upload)),
+      ],
       mobile: const MobileChrome(header: MobileHomeHeader(), body: MobileHome(), tabBar: true),
-      child: PageBody(gap: 28, children: [
-        const _ModuleSection(),
+      child: PageBody(gap: 24, children: [
+        const _WorkspaceOverview(),
+        const _QuickActions(),
         const _HowItWorks(),
         LayoutBuilder(builder: (context, c) {
           final wide = c.maxWidth >= 900;
@@ -37,47 +40,157 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-class _ModuleSection extends StatelessWidget {
-  const _ModuleSection();
+class _WorkspaceOverview extends StatelessWidget {
+  const _WorkspaceOverview();
+
+  @override
+  Widget build(BuildContext context) {
+    final z = context.z;
+    final s = context.watch<AppState>();
+    final active = s.currentDataset;
+    final readyCount = s.datasets.where((d) => d.status == 'Ready' || d.status == 'Analyzed').length;
+    return ZCard(
+      padding: const EdgeInsets.all(24),
+      child: Wrap(
+        spacing: 20,
+        runSpacing: 16,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Generic AutoML & Tabular Intelligence', style: TextStyle(color: z.link, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 0.7)),
+              const SizedBox(height: 6),
+              Text('Build models and explore any dataset', style: heading(22, color: z.text)),
+              const SizedBox(height: 6),
+              Text(
+                'Upload any CSV or Excel dataset — PipeMind automatically profiles your schema, runs AutoML experiments, manages trained models, and builds interactive dashboards.',
+                style: TextStyle(color: z.textSecondary, fontSize: 14, height: 1.5),
+              ),
+            ]),
+          ),
+          Wrap(spacing: 12, runSpacing: 10, children: [
+            _MiniStat(label: 'Datasets', value: fmtInt(s.datasets.length)),
+            _MiniStat(label: 'Ready', value: fmtInt(readyCount)),
+            if (active != null) _MiniStat(label: 'Active', value: active.originalFileName),
+          ]),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniStat extends StatelessWidget {
+  const _MiniStat({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final z = context.z;
+    return Container(
+      constraints: const BoxConstraints(minWidth: 104, maxWidth: 200),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: z.surface2,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: z.border),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label, style: TextStyle(color: z.textMuted, fontSize: 11.5, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 3),
+        Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: heading(16, color: z.text)),
+      ]),
+    );
+  }
+}
+
+class _QuickActions extends StatelessWidget {
+  const _QuickActions();
 
   @override
   Widget build(BuildContext context) {
     final z = context.z;
     final s = context.read<AppState>();
+    final items = [
+      (
+        icon: Icons.science_outlined,
+        title: 'AutoML Experiments',
+        badge: 'PRIMARY',
+        description: 'Plan, train, evaluate, and validate end-to-end ML pipelines on any dataset.',
+        cta: 'Open AutoML →',
+        route: AppRoute.experiments,
+        primary: true,
+      ),
+      (
+        icon: Icons.model_training_outlined,
+        title: 'Trained Models',
+        badge: 'REGISTRY',
+        description: 'Compare validation scores, inspect metrics, and export trained pipelines.',
+        cta: 'View Models →',
+        route: AppRoute.models,
+        primary: false,
+      ),
+      (
+        icon: Icons.upload_file_outlined,
+        title: 'Upload & Profile',
+        badge: 'DATA',
+        description: 'Upload any CSV or Excel file for automatic schema and quality checks.',
+        cta: 'Upload Dataset →',
+        route: AppRoute.upload,
+        primary: false,
+      ),
+      (
+        icon: Icons.dashboard_outlined,
+        title: 'Analytics Dashboard',
+        badge: 'INSIGHTS',
+        description: 'Explore auto-detected KPIs, trends, distributions, and correlations.',
+        cta: 'Open Dashboard →',
+        route: AppRoute.dashboard,
+        primary: false,
+      ),
+    ];
+
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const SectionHeader('Choose an analytics module', subtitle: 'Every module follows the same guided workflow — learn one, you know them all.', size: 20),
+      const SectionHeader('Quick launch', subtitle: 'Start with AutoML and trained models, or jump straight into data profiling and dashboards.', size: 18),
       const SizedBox(height: 14),
       LayoutBuilder(builder: (context, c) {
-        final cols = c.maxWidth >= 900 ? 3 : (c.maxWidth >= 600 ? 2 : 1);
-        final w = (c.maxWidth - (cols - 1) * 20) / cols;
-        return Wrap(spacing: 20, runSpacing: 20, children: [
-          for (final m in AnalyticsModule.values)
+        final cols = c.maxWidth >= 1120 ? 4 : (c.maxWidth >= 640 ? 2 : 1);
+        final w = (c.maxWidth - (cols - 1) * 16) / cols;
+        return Wrap(spacing: 16, runSpacing: 16, children: [
+          for (final item in items)
             SizedBox(
               width: w,
               child: ZCard(
-                padding: const EdgeInsets.all(24),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                padding: const EdgeInsets.all(20),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Row(children: [
                     Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(color: m.soft(z), borderRadius: BorderRadius.circular(12)),
-                      child: Icon(m.icon, color: m.accent, size: 24),
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(color: z.brandSoft, borderRadius: BorderRadius.circular(11)),
+                      child: Icon(item.icon, color: z.link, size: 21),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(m.title, style: heading(20, color: z.text)),
-                        Text('Pre-built · ready out of the box', style: TextStyle(color: z.textMuted, fontSize: 13)),
-                      ]),
+                    const Spacer(),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(color: z.chip, borderRadius: BorderRadius.circular(6)),
+                      child: Text(item.badge, style: TextStyle(color: z.link, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.6)),
                     ),
                   ]),
+                  const SizedBox(height: 14),
+                  Text(item.title, style: heading(17, color: z.text)),
+                  const SizedBox(height: 6),
+                  Text(item.description, style: TextStyle(color: z.textMuted, fontSize: 13.5, height: 1.45)),
                   const SizedBox(height: 16),
-                  Text(m.description, style: TextStyle(color: z.textSecondary, fontSize: 14, height: 1.5)),
-                  const SizedBox(height: 16),
-                  Wrap(spacing: 6, runSpacing: 6, children: [for (final k in m.kpiChips) Tag(k)]),
-                  const SizedBox(height: 20),
-                  ZButton(label: 'Start ${m.label} analysis →', expand: true, onPressed: () => s.go(AppRoute.upload, module: m)),
+                  ZButton(
+                    label: item.cta,
+                    style: item.primary ? ZButtonStyle.primary : ZButtonStyle.secondary,
+                    height: 38,
+                    expand: true,
+                    onPressed: () => s.go(item.route),
+                  ),
                 ]),
               ),
             ),
@@ -94,13 +207,13 @@ class _HowItWorks extends StatelessWidget {
   Widget build(BuildContext context) {
     final z = context.z;
     const steps = [
-      ('Upload CSV / Excel', 'Drag a file in. No ERP connection needed.'),
-      ('Automatic profiling', 'Missing values, duplicates and types are checked for you.'),
-      ('Smart column mapping', 'PipeMind suggests fields; you confirm.'),
-      ('Dashboards + Copilot', 'KPIs, charts, reports and plain-language answers.'),
+      ('Upload any dataset', 'Drop a CSV or Excel file — any domain or schema.'),
+      ('Automatic profiling', 'Missing values, duplicates and column types are checked.'),
+      ('AutoML & Dashboard', 'Run AutoML experiments or view instant KPIs & charts.'),
+      ('Copilot & Reports', 'Ask grounded questions and export clean reports.'),
     ];
     return ZCard(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
       child: LayoutBuilder(builder: (context, c) {
         final cols = c.maxWidth >= 860 ? 4 : 2;
         final w = (c.maxWidth - (cols - 1) * 24) / cols;
@@ -113,7 +226,7 @@ class _HowItWorks extends StatelessWidget {
                   width: 28,
                   height: 28,
                   alignment: Alignment.center,
-                  decoration: BoxDecoration(color: z.salesSoft, borderRadius: BorderRadius.circular(8)),
+                  decoration: BoxDecoration(color: z.brandSoft, borderRadius: BorderRadius.circular(8)),
                   child: Text('${i + 1}', style: TextStyle(color: z.link, fontSize: 13, fontWeight: FontWeight.w700)),
                 ),
                 const SizedBox(width: 12),
@@ -140,12 +253,11 @@ class _RecentSessions extends StatelessWidget {
     final route = switch (status) {
       'File rejected' => AppRoute.profile,
       'Profiling' || 'Cleaning' => AppRoute.profile,
-      'Mapping columns' => AppRoute.mapping,
       _ => AppRoute.dashboard,
     };
     try {
-      final full = await s.openDataset(d.id);
-      s.go(route, module: s.moduleOf(full));
+      await s.openDataset(d.id);
+      s.go(route);
     } catch (e) {
       if (context.mounted) toast(context, e.toString(), error: true);
     }
@@ -157,7 +269,7 @@ class _RecentSessions extends StatelessWidget {
     final z = context.z;
     final q = s.searchQuery.trim().toLowerCase();
     final rows = s.datasets
-        .where((d) => q.isEmpty || d.originalFileName.toLowerCase().contains(q) || d.name.toLowerCase().contains(q) || s.moduleOf(d).label.toLowerCase().contains(q))
+        .where((d) => q.isEmpty || d.originalFileName.toLowerCase().contains(q) || d.name.toLowerCase().contains(q))
         .take(q.isEmpty ? 8 : 50)
         .toList();
 
@@ -169,22 +281,18 @@ class _RecentSessions extends StatelessWidget {
     } else if (rows.isEmpty) {
       body = EmptyState(
         icon: Icons.folder_open_outlined,
-        title: q.isEmpty ? 'No analyses yet' : 'No matches',
-        message: q.isEmpty ? 'Pick a module above and upload a CSV or Excel file to start.' : 'No dataset matches “${s.searchQuery}”.',
+        title: q.isEmpty ? 'No datasets yet' : 'No matches',
+        message: q.isEmpty ? 'Upload any CSV or Excel file to start analyzing or training models.' : 'No dataset matches “${s.searchQuery}”.',
       );
     } else {
       body = ZTable(
         minWidth: 600,
-        columns: const ['Dataset', 'Module', 'Status', 'Updated', ''],
+        columns: const ['Dataset', 'Rows', 'Status', 'Updated', ''],
         rows: [
           for (final d in rows)
             [
               Text(d.originalFileName, overflow: TextOverflow.ellipsis, style: cellText(context, strong: true)),
-              Row(mainAxisSize: MainAxisSize.min, children: [
-                Container(width: 8, height: 8, decoration: BoxDecoration(color: s.moduleOf(d).accent, shape: BoxShape.circle)),
-                const SizedBox(width: 8),
-                Text(s.moduleOf(d).label, style: cellText(context)),
-              ]),
+              Text(fmtInt(d.rowCount), style: cellText(context)),
               Pill(s.sessionStatus(d).label, tone: toneFrom(s.sessionStatus(d).tone)),
               Text(fmtRelative(d.lastActivity), style: cellText(context, color: z.textMuted, size: 13)),
               Align(alignment: Alignment.centerRight, child: ZLink('Open', onTap: () => _open(context, s, d))),
@@ -200,7 +308,7 @@ class _RecentSessions extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
           child: SectionHeader(
-            q.isEmpty ? 'Recent analysis sessions' : 'Search results',
+            q.isEmpty ? 'Recent datasets' : 'Search results',
             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
               if (s.datasetsLoading) const Padding(padding: EdgeInsets.only(right: 12), child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))),
               IconButton(tooltip: 'Refresh', onPressed: s.refreshDatasets, icon: Icon(Icons.refresh_rounded, size: 18, color: z.textMuted)),
@@ -225,13 +333,13 @@ class _RecentSessions extends StatelessWidget {
             Expanded(
               child: SingleChildScrollView(
                 child: ZTable(
-                  columns: const ['Dataset', 'Module', 'Rows', 'Status', 'Created'],
+                  columns: const ['Dataset', 'Rows', 'Columns', 'Status', 'Created'],
                   rows: [
                     for (final d in s.datasets)
                       [
                         Text(d.originalFileName, overflow: TextOverflow.ellipsis, style: cellText(ctx, strong: true)),
-                        Text(s.moduleOf(d).label, style: cellText(ctx)),
                         Text(fmtInt(d.rowCount), style: cellText(ctx)),
+                        Text(fmtInt(d.columnCount), style: cellText(ctx)),
                         Pill(s.sessionStatus(d).label, tone: toneFrom(s.sessionStatus(d).tone)),
                         Text(fmtDate(d.createdAt), style: cellText(ctx, color: z.textMuted, size: 13)),
                       ],
@@ -257,11 +365,7 @@ class _CopilotPromo extends StatelessWidget {
   Widget build(BuildContext context) {
     final z = context.z;
     final s = context.read<AppState>();
-    final question = switch (s.module) {
-      AnalyticsModule.sales => 'Which region brings in the most revenue?',
-      AnalyticsModule.hr => 'Which department has the highest turnover?',
-      AnalyticsModule.marketing => 'Which channel has the lowest cost per lead?',
-    };
+    const question = 'Summarize the key patterns and metrics in this dataset';
     return ZCard(
       color: z.hero,
       padding: const EdgeInsets.all(22),
@@ -274,7 +378,7 @@ class _CopilotPromo extends StatelessWidget {
             child: Icon(Icons.auto_awesome, color: z.heroIconFg, size: 18),
           ),
           const SizedBox(width: 10),
-          Expanded(child: Text('AI Copilot — free & built in', style: heading(18, color: z.heroText))),
+          Expanded(child: Text('AI Copilot — built in', style: heading(18, color: z.heroText))),
         ]),
         const SizedBox(height: 14),
         Text(

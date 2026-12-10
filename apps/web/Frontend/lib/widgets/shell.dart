@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/format.dart';
-import '../core/modules.dart';
 import '../core/theme.dart';
 import 'common.dart';
 import 'mobile.dart';
@@ -97,7 +96,7 @@ class Sidebar extends StatelessWidget {
           child: Text(label, style: TextStyle(color: z.textFaint, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.9)),
         );
 
-    bool isActive(AppRoute r, [AnalyticsModule? m]) => s.route == r && (m == null || s.module == m);
+    bool isActive(AppRoute r) => s.route == r;
 
     return Container(
       width: 248,
@@ -120,23 +119,21 @@ class Sidebar extends StatelessWidget {
           Expanded(
             child: SingleChildScrollView(
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                section('AUTOML PIPELINE'),
+                _NavItem(icon: Icons.science_outlined, label: 'AutoML Experiments', active: isActive(AppRoute.experiments), onTap: () => s.go(AppRoute.experiments)),
+                _NavItem(icon: Icons.model_training_outlined, label: 'Trained Models', active: isActive(AppRoute.models), onTap: () => s.go(AppRoute.models)),
                 section('WORKSPACE'),
                 _NavItem(icon: Icons.home_outlined, label: 'Home', active: isActive(AppRoute.home), onTap: () => s.go(AppRoute.home)),
                 _NavItem(icon: Icons.upload_outlined, label: 'Upload dataset', active: isActive(AppRoute.upload), onTap: () => s.go(AppRoute.upload)),
                 _NavItem(icon: Icons.fact_check_outlined, label: 'Profile & quality', active: isActive(AppRoute.profile), onTap: () => s.go(AppRoute.profile)),
                 _NavItem(icon: Icons.compare_arrows_rounded, label: 'Column mapping', active: isActive(AppRoute.mapping), onTap: () => s.go(AppRoute.mapping)),
-                section('DASHBOARDS'),
-                for (final m in AnalyticsModule.values)
-                  _NavItem(
-                    icon: m.icon,
-                    label: m.label,
-                    dot: m.accent,
-                    active: isActive(AppRoute.dashboard, m),
-                    onTap: () => s.go(AppRoute.dashboard, module: m),
-                  ),
-                section('AUTOML PIPELINE'),
-                _NavItem(icon: Icons.science_outlined, label: 'AutoML Experiments', active: isActive(AppRoute.experiments), onTap: () => s.go(AppRoute.experiments)),
-                _NavItem(icon: Icons.model_training_outlined, label: 'Trained Models', active: isActive(AppRoute.models), onTap: () => s.go(AppRoute.models)),
+                section('DASHBOARD'),
+                _NavItem(
+                  icon: Icons.dashboard_outlined,
+                  label: 'Dashboard',
+                  active: isActive(AppRoute.dashboard),
+                  onTap: () => s.go(AppRoute.dashboard),
+                ),
                 section('INSIGHTS'),
                 _NavItem(icon: Icons.auto_awesome_outlined, label: 'AI Copilot', active: isActive(AppRoute.copilot), onTap: () => s.go(AppRoute.copilot)),
                 _NavItem(icon: Icons.description_outlined, label: 'Reports', active: isActive(AppRoute.reports), onTap: () => s.go(AppRoute.reports)),
@@ -320,7 +317,7 @@ class _NotificationsButton extends StatelessWidget {
             child: SizedBox(
               width: 320,
               child: Row(children: [
-                Container(width: 8, height: 8, decoration: BoxDecoration(color: s.moduleOf(d).accent, shape: BoxShape.circle)),
+                Container(width: 8, height: 8, decoration: BoxDecoration(color: z.brand, shape: BoxShape.circle)),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -343,20 +340,20 @@ class _NotificationsButton extends StatelessWidget {
   }
 }
 
-/// The 5-step guided workflow bar under the header.
+/// The 4-step guided workflow bar under the header.
 class WorkflowStepper extends StatelessWidget {
   const WorkflowStepper({super.key, required this.current});
 
   /// 1-based index of the current step.
   final int current;
 
-  static const steps = ['Select module', 'Upload', 'Profile & quality', 'Map columns', 'Analyze'];
+  static const steps = ['Upload', 'Profile & quality', 'Map columns', 'Dashboard'];
 
   @override
   Widget build(BuildContext context) {
     final z = context.z;
     final s = context.read<AppState>();
-    final routes = [AppRoute.home, AppRoute.upload, AppRoute.profile, AppRoute.mapping, AppRoute.dashboard];
+    final routes = [AppRoute.upload, AppRoute.profile, AppRoute.mapping, AppRoute.dashboard];
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 14),
       decoration: BoxDecoration(color: z.bg, border: Border(bottom: BorderSide(color: z.border))),
@@ -381,7 +378,7 @@ class WorkflowStepper extends StatelessWidget {
                       border: Border.all(color: i + 1 <= current ? z.brand : z.inputBorder, width: 1.5),
                     ),
                     child: i + 1 < current
-                        ? const Icon(Icons.check_rounded, size: 14, color: Colors.white)
+                        ? Icon(Icons.check_rounded, size: 14, color: z.onBrand)
                         : Text('${i + 1}', style: TextStyle(color: i + 1 == current ? z.text : z.textMuted, fontSize: 12, fontWeight: FontWeight.w700)),
                   ),
                   const SizedBox(width: 8),
@@ -418,14 +415,13 @@ class NoDatasetState extends StatelessWidget {
 
 /// Lets the user switch the active dataset (GET /datasets).
 class DatasetPicker extends StatelessWidget {
-  const DatasetPicker({super.key, this.filter});
-  final AnalyticsModule? filter;
+  const DatasetPicker({super.key});
 
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final z = context.z;
-    final list = s.datasets.where((d) => filter == null || s.moduleOf(d) == filter).toList();
+    final list = s.datasets;
     final current = s.currentDataset;
     return PopupMenuButton<String>(
       tooltip: 'Change dataset',
@@ -434,12 +430,12 @@ class DatasetPicker extends StatelessWidget {
         return s.currentDataset!;
       }),
       itemBuilder: (_) => [
-        if (list.isEmpty) PopupMenuItem(enabled: false, child: Text('No ${filter?.label ?? ''} datasets yet', style: TextStyle(color: z.textMuted))),
+        if (list.isEmpty) PopupMenuItem(enabled: false, child: Text('No datasets yet', style: TextStyle(color: z.textMuted))),
         for (final d in list)
           PopupMenuItem(
             value: d.id,
             child: Row(children: [
-              Container(width: 8, height: 8, decoration: BoxDecoration(color: s.moduleOf(d).accent, shape: BoxShape.circle)),
+              Container(width: 8, height: 8, decoration: BoxDecoration(color: d.id == current?.id ? z.brand : z.textFaint, shape: BoxShape.circle)),
               const SizedBox(width: 10),
               Text(d.originalFileName, style: TextStyle(color: z.text, fontWeight: d.id == current?.id ? FontWeight.w700 : FontWeight.w400)),
             ]),

@@ -30,7 +30,7 @@ class ZAnalystApp extends StatelessWidget {
   Widget build(BuildContext context) {
     final themeMode = context.select<AppState, ThemeMode>((s) => s.themeMode);
     return MaterialApp(
-      title: 'PipeMind MLOPS',
+      title: 'PipeMind',
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
       theme: buildTheme(ZColors.light, Brightness.light),
@@ -70,7 +70,7 @@ class _RootState extends State<_Root> {
       AppRoute.upload => const UploadScreen(),
       AppRoute.profile => const ProfileScreen(),
       AppRoute.mapping => const MappingScreen(),
-      AppRoute.dashboard => DashboardScreen(key: ValueKey('dash-${s.module.name}'), module: s.module),
+      AppRoute.dashboard => const DashboardScreen(),
       AppRoute.experiments => const ExperimentsScreen(),
       AppRoute.models => const ModelsScreen(),
       AppRoute.copilot => const CopilotScreen(),

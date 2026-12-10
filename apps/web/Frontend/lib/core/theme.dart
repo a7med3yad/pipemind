@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// Design tokens derived from the PipeMind MLOPS brand palette (#5D3A24).
-///
-/// Dark is warm roasted-espresso obsidian. Light pairs warm parchment surfaces
-/// with deep espresso chrome on the sidebar, top bar and hero cards ([RedChrome]).
+/// Design tokens built around the Luxury Gold palette:
+/// - `#0B0B10` Carbon (deepest dark canvas)
+/// - `#1A1A2E` Midnight Carbon (elevated dark cards)
+/// - `#16213E` Konjou Navy (chrome, secondary surfaces, hero cards)
+/// - `#C9A227` Lemon Curry Gold (primary accent & actions)
+/// - `#F5E6C4` Pale Peach (primary light text & warm cream highlights)
 @immutable
 class ZColors extends ThemeExtension<ZColors> {
   const ZColors({
@@ -82,132 +84,139 @@ class ZColors extends ThemeExtension<ZColors> {
   final Color hrSoft;
   final Color marketingSoft;
 
-  /// True for the red chrome palette (white content on red).
+  /// True for the dark navy/gold chrome palette used on sidebar, top bar, and hero cards in light mode.
   final bool onRed;
 
-  // Module accents harmonized with the PipeMind espresso palette.
-  static const sales = Color(0xFFC97A40);
-  static const hr = Color(0xFF4C7E8C);
-  static const marketing = Color(0xFFB8862D);
-  static const salesBadge = Color(0xFF5D3A24);
-  static const hrBadge = Color(0xFF2E5663);
-  static const marketingBadge = Color(0xFF7D5818);
+  // Palette constants
+  static const carbon = Color(0xFF0B0B10);
+  static const midnight = Color(0xFF1A1A2E);
+  static const konjou = Color(0xFF16213E);
+  static const gold = Color(0xFFC9A227);
+  static const palePeach = Color(0xFFF5E6C4);
+
+  // Semantic chart / highlight accents harmonized with Luxury Gold.
+  static const sales = gold;
+  static const hr = Color(0xFF4C8EA8);
+  static const marketing = palePeach;
+  static const salesBadge = Color(0xFF3A2F12);
+  static const hrBadge = Color(0xFF16213E);
+  static const marketingBadge = Color(0xFF4A3D17);
 
   static const dark = ZColors(
-    bg: Color(0xFF100C09),
-    sidebar: Color(0xFF16100C),
-    sidebarBorder: Color(0xFF2B2018),
-    surface: Color(0xFF1B140F),
-    border: Color(0xFF33261D),
-    surface2: Color(0xFF241B15),
-    inputBorder: Color(0xFF453428),
-    chip: Color(0xFF2B2018),
-    text: Color(0xFFF7F1EB),
-    textSecondary: Color(0xFFDCCEC2),
-    textMuted: Color(0xFFB5A190),
-    textFaint: Color(0xFF836F60),
-    navInactive: Color(0xFFCBB8A8),
-    brand: Color(0xFF8C5A3A),
-    onBrand: Color(0xFFFFFFFF),
-    link: Color(0xFFD99B66),
-    brandSoft: Color(0xFF332216),
-    hero: Color(0xFF21160F),
-    heroText: Color(0xFFF7F1EB),
-    heroTextMuted: Color(0xFFDCCEC2),
-    heroSoft: Color(0xFF362418),
-    heroField: Color(0xFF291B12),
-    heroBorder: Color(0xFF5D3A24),
-    heroIconBg: Color(0xFF5D3A24),
-    heroIconFg: Color(0xFFF7EFE7),
-    outlineBg: Color(0xFF261A12),
+    bg: carbon,
+    sidebar: Color(0xFF11121D),
+    sidebarBorder: Color(0xFF232742),
+    surface: midnight,
+    border: Color(0xFF272D4B),
+    surface2: konjou,
+    inputBorder: Color(0xFF343E66),
+    chip: Color(0xFF1F2A4D),
+    text: palePeach,
+    textSecondary: Color(0xFFE0D1AE),
+    textMuted: Color(0xFFAFA798),
+    textFaint: Color(0xFF7B7F99),
+    navInactive: Color(0xFFD2C4A5),
+    brand: gold,
+    onBrand: carbon,
+    link: gold,
+    brandSoft: Color(0xFF2A2618),
+    hero: konjou,
+    heroText: palePeach,
+    heroTextMuted: Color(0xFFD5C8A8),
+    heroSoft: Color(0xFF202F57),
+    heroField: Color(0xFF10172D),
+    heroBorder: gold,
+    heroIconBg: gold,
+    heroIconFg: carbon,
+    outlineBg: midnight,
     successFg: Color(0xFF5CD6A8),
     successBg: Color(0xFF112C22),
     warnFg: Color(0xFFF2B65A),
     warnBg: Color(0xFF312412),
     errorFg: Color(0xFFFF887D),
     errorBg: Color(0xFF3C1917),
-    salesSoft: Color(0xFF342116),
-    hrSoft: Color(0xFF16282E),
-    marketingSoft: Color(0xFF312614),
+    salesSoft: Color(0xFF2A2618),
+    hrSoft: konjou,
+    marketingSoft: Color(0xFF262319),
     onRed: false,
   );
 
   static const light = ZColors(
-    bg: Color(0xFFFAF6F2),
-    sidebar: Color(0xFF4A2E1D),
-    sidebarBorder: Color(0xFFE7DBD0),
+    bg: Color(0xFFFCF8EE),
+    sidebar: konjou,
+    sidebarBorder: Color(0xFFE5D7B7),
     surface: Color(0xFFFFFFFF),
-    border: Color(0xFFE7DBD0),
-    surface2: Color(0xFFF4ECE4),
-    inputBorder: Color(0xFFD6C2B2),
-    chip: Color(0xFFF1E6DC),
-    text: Color(0xFF23160D),
-    textSecondary: Color(0xFF4E3728),
-    textMuted: Color(0xFF7A5E4B),
-    textFaint: Color(0xFF987D6B),
-    navInactive: Color(0xFF4E3728),
-    brand: Color(0xFF5D3A24),
-    onBrand: Color(0xFFFFFFFF),
-    link: Color(0xFF7A4C2F),
-    brandSoft: Color(0xFFEFE1D4),
-    hero: Color(0xFF5D3A24),
-    heroText: Color(0xFFFFFFFF),
-    heroTextMuted: Color(0xFFF1E4D8),
-    heroSoft: Color(0xFF4A2E1D),
-    heroField: Color(0xFF4A2E1D),
-    heroBorder: Color(0xFFFFFFFF),
-    heroIconBg: Color(0xFFFFFFFF),
-    heroIconFg: Color(0xFF5D3A24),
-    outlineBg: Color(0xFFF5EDE5),
+    border: Color(0xFFE6D8B8),
+    surface2: palePeach,
+    inputBorder: Color(0xFFD2C095),
+    chip: palePeach,
+    text: carbon,
+    textSecondary: midnight,
+    textMuted: Color(0xFF4F556E),
+    textFaint: Color(0xFF7D8299),
+    navInactive: midnight,
+    brand: gold,
+    onBrand: carbon,
+    link: Color(0xFF967310),
+    brandSoft: Color(0xFFF6ECCD),
+    hero: konjou,
+    heroText: palePeach,
+    heroTextMuted: Color(0xFFD9CCA9),
+    heroSoft: Color(0xFF202F57),
+    heroField: Color(0xFF10172D),
+    heroBorder: gold,
+    heroIconBg: gold,
+    heroIconFg: carbon,
+    outlineBg: Color(0xFFFAF2DD),
     successFg: Color(0xFF0E7452),
     successBg: Color(0xFFDFF4EC),
     warnFg: Color(0xFF8B5A00),
     warnBg: Color(0xFFFBEFD6),
     errorFg: Color(0xFFB3261E),
     errorBg: Color(0xFFFCE3E1),
-    salesSoft: Color(0xFFF7E9DD),
-    hrSoft: Color(0xFFE1EEF2),
-    marketingSoft: Color(0xFFF8EED9),
+    salesSoft: Color(0xFFF8EED2),
+    hrSoft: Color(0xFFE3ECF5),
+    marketingSoft: palePeach,
     onRed: false,
   );
 
-  /// Sidebar, top bar and hero cards in light mode: warm ivory on espresso (#5D3A24 / #4A2E1D).
+  /// Sidebar, top bar and hero cards in light mode: Pale Peach & Gold on Konjou Navy / Midnight Carbon.
   static const redChrome = ZColors(
-    bg: Color(0xFF4A2E1D),
-    sidebar: Color(0xFF4A2E1D),
-    sidebarBorder: Color(0xFF3B2315),
-    surface: Color(0xFF5D3A24),
-    border: Color(0xFF4A2E1D),
-    surface2: Color(0xFF533320),
-    inputBorder: Color(0xFF9D7860),
-    chip: Color(0xFF533320),
-    text: Color(0xFFFFFFFF),
-    textSecondary: Color(0xFFF3E8DE),
-    textMuted: Color(0xFFE3CEBE),
-    textFaint: Color(0xFFC9AF9B),
-    navInactive: Color(0xFFEDE0D4),
-    brand: Color(0xFFFFFFFF),
-    onBrand: Color(0xFF5D3A24),
-    link: Color(0xFFFFFFFF),
-    brandSoft: Color(0xFF785038),
-    hero: Color(0xFF5D3A24),
-    heroText: Color(0xFFFFFFFF),
-    heroTextMuted: Color(0xFFF3E8DE),
-    heroSoft: Color(0xFF4A2E1D),
-    heroField: Color(0xFF4A2E1D),
-    heroBorder: Color(0xFFFFFFFF),
-    heroIconBg: Color(0xFFFFFFFF),
-    heroIconFg: Color(0xFF5D3A24),
-    outlineBg: Color(0xFF533320),
-    successFg: Color(0xFF0E7452),
-    successBg: Color(0xFFFFFFFF),
-    warnFg: Color(0xFF8B5A00),
-    warnBg: Color(0xFFFBEFD6),
-    errorFg: Color(0xFFFFE1DF),
-    errorBg: Color(0xFF3B2315),
-    salesSoft: Color(0xFF533320),
-    hrSoft: Color(0xFF533320),
-    marketingSoft: Color(0xFF533320),
+    bg: midnight,
+    sidebar: midnight,
+    sidebarBorder: Color(0xFF283152),
+    surface: konjou,
+    border: Color(0xFF28365E),
+    surface2: Color(0xFF202D52),
+    inputBorder: Color(0xFF475785),
+    chip: Color(0xFF202D52),
+    text: palePeach,
+    textSecondary: Color(0xFFE5D5B0),
+    textMuted: Color(0xFFC2B79B),
+    textFaint: Color(0xFF8D93AA),
+    navInactive: Color(0xFFDCCEA9),
+    brand: gold,
+    onBrand: carbon,
+    link: gold,
+    brandSoft: Color(0xFF282D44),
+    hero: konjou,
+    heroText: palePeach,
+    heroTextMuted: Color(0xFFD9CCA9),
+    heroSoft: Color(0xFF202F57),
+    heroField: Color(0xFF10172D),
+    heroBorder: gold,
+    heroIconBg: gold,
+    heroIconFg: carbon,
+    outlineBg: Color(0xFF202D52),
+    successFg: Color(0xFF5CD6A8),
+    successBg: Color(0xFF112C22),
+    warnFg: Color(0xFFF2B65A),
+    warnBg: Color(0xFF312412),
+    errorFg: Color(0xFFFFB4AB),
+    errorBg: Color(0xFF3C1917),
+    salesSoft: Color(0xFF2A2618),
+    hrSoft: Color(0xFF202D52),
+    marketingSoft: Color(0xFF2A2618),
     onRed: true,
   );
 
@@ -246,6 +255,7 @@ ThemeData buildTheme(ZColors c, Brightness brightness) {
       seedColor: c.brand,
       brightness: brightness,
       primary: c.brand,
+      onPrimary: c.onBrand,
       surface: c.surface,
     ),
     extensions: [c],
@@ -275,10 +285,11 @@ ThemeData buildTheme(ZColors c, Brightness brightness) {
     ),
     checkboxTheme: CheckboxThemeData(
       fillColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? c.brand : Colors.transparent),
+      checkColor: WidgetStateProperty.all(c.onBrand),
       side: BorderSide(color: c.inputBorder, width: 1.5),
     ),
     switchTheme: SwitchThemeData(
-      thumbColor: WidgetStateProperty.all(Colors.white),
+      thumbColor: WidgetStateProperty.all(c.onBrand),
       trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? c.brand : c.inputBorder),
       trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
     ),
@@ -291,7 +302,7 @@ ThemeData buildTheme(ZColors c, Brightness brightness) {
   );
 }
 
-/// In light mode, draws [child] with the red chrome palette (red sidebar,
+/// In light mode, draws [child] with the dark Konjou/Gold chrome palette (sidebar,
 /// top bar and hero cards). In dark mode it changes nothing.
 class RedChrome extends StatelessWidget {
   const RedChrome({super.key, required this.child});

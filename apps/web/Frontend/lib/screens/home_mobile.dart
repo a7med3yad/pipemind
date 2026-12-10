@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/format.dart';
-import '../core/modules.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import '../widgets/common.dart';
@@ -13,12 +12,11 @@ import '../widgets/mobile.dart';
 Future<void> openSession(BuildContext context, AppState s, Dataset d) async {
   final route = switch (s.sessionStatus(d).label) {
     'File rejected' || 'Profiling' || 'Cleaning' => AppRoute.profile,
-    'Mapping columns' => AppRoute.mapping,
     _ => AppRoute.dashboard,
   };
   try {
-    final full = await s.openDataset(d.id);
-    s.go(route, module: s.moduleOf(full));
+    await s.openDataset(d.id);
+    s.go(route);
   } catch (e) {
     if (context.mounted) toast(context, e.toString(), error: true);
   }
@@ -42,7 +40,7 @@ void showActivitySheet(BuildContext context) {
       if (s.datasets.isEmpty) Padding(padding: const EdgeInsets.all(16), child: Text('No activity yet.', style: TextStyle(color: ctx.z.textMuted))),
       for (final d in s.datasets.take(8))
         MobileListRow(
-          dot: s.moduleOf(d).accent,
+          dot: ctx.z.brand,
           title: d.originalFileName,
           subtitle: '${s.sessionStatus(d).label} · ${fmtRelative(d.lastActivity)}',
           chevron: true,
@@ -126,43 +124,67 @@ class _MobileHomeState extends State<MobileHome> {
         _ContinueCard(dataset: unfinished),
         const SizedBox(height: 16),
       ],
+      const MobileSectionTitle('Quick launch'),
+      const SizedBox(height: 10),
+      MobileGrid(children: [
+        MobileCard(
+          onTap: () => s.go(AppRoute.experiments),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(color: z.brandSoft, borderRadius: BorderRadius.circular(10)),
+              child: Icon(Icons.science_outlined, color: z.link, size: 20),
+            ),
+            const SizedBox(height: 10),
+            Text('AutoML', style: TextStyle(color: z.text, fontSize: 15, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 2),
+            Text('Train & evaluate models', style: TextStyle(color: z.textMuted, fontSize: 12)),
+          ]),
+        ),
+        MobileCard(
+          onTap: () => s.go(AppRoute.models),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(color: z.brandSoft, borderRadius: BorderRadius.circular(10)),
+              child: Icon(Icons.model_training_outlined, color: z.link, size: 20),
+            ),
+            const SizedBox(height: 10),
+            Text('Trained Models', style: TextStyle(color: z.text, fontSize: 15, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 2),
+            Text('Compare & export', style: TextStyle(color: z.textMuted, fontSize: 12)),
+          ]),
+        ),
+      ]),
+      const SizedBox(height: 14),
       const MobileSectionTitle('Start a new analysis'),
       const SizedBox(height: 10),
-      SizedBox(
-        height: 196,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          clipBehavior: Clip.none,
-          itemCount: AnalyticsModule.values.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 10),
-          itemBuilder: (context, i) {
-            final m = AnalyticsModule.values[i];
-            return SizedBox(
-              width: 150,
-              child: MobileCard(
-                onTap: () => s.go(AppRoute.upload, module: m),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(color: m.soft(z), borderRadius: BorderRadius.circular(11)),
-                    child: Icon(m.icon, color: m.accent, size: 22),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(m.label, style: TextStyle(color: z.text, fontSize: 15, fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 4),
-                  Text(m.shortDescription, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: z.textMuted, fontSize: 12, height: 1.4)),
-                  const Spacer(),
-                  ZButton(label: 'Start', height: 36, expand: true, onPressed: () => s.go(AppRoute.upload, module: m)),
-                ]),
-              ),
-            );
-          },
-        ),
+      MobileCard(
+        onTap: () => s.go(AppRoute.upload),
+        child: Row(children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(color: z.brandSoft, borderRadius: BorderRadius.circular(11)),
+            child: Icon(Icons.upload_file_rounded, color: z.link, size: 22),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Analyze any dataset', style: TextStyle(color: z.text, fontSize: 15, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 2),
+              Text('Upload any CSV or Excel file for instant KPIs & charts.', style: TextStyle(color: z.textMuted, fontSize: 12.5, height: 1.4)),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          ZButton(label: 'Upload', height: 36, onPressed: () => s.go(AppRoute.upload)),
+        ]),
       ),
       if (kpis.isNotEmpty) ...[
         const SizedBox(height: 16),
-        MobileSectionTitle('Key KPIs', action: 'Open', onAction: () => s.go(AppRoute.dashboard, module: dash!.module)),
+        MobileSectionTitle('Key KPIs', action: 'Open', onAction: () => s.go(AppRoute.dashboard)),
         const SizedBox(height: 10),
         MobileGrid(children: [for (final k in kpis) MobileKpiTile(label: k.label, value: '${k.value}${k.suffix}', delta: k.delta, deltaUp: k.deltaUp, caption: k.caption)]),
       ],
@@ -179,9 +201,9 @@ class _MobileHomeState extends State<MobileHome> {
             Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 18), child: Text('No analyses yet. Tap + to upload a CSV or Excel file.', style: TextStyle(color: z.textMuted, fontSize: 13))),
           for (final d in sessions)
             MobileListRow(
-              dot: s.moduleOf(d).accent,
+              dot: z.brand,
               title: d.originalFileName,
-              subtitle: '${s.moduleOf(d).label} · ${fmtRelative(d.lastActivity)}',
+              subtitle: '${d.rowCount != null ? '${fmtInt(d.rowCount)} rows · ' : ''}${fmtRelative(d.lastActivity)}',
               trailing: Pill(shortStatus(s.sessionStatus(d).label), tone: toneFrom(s.sessionStatus(d).tone)),
               onTap: () => openSession(context, s, d),
             ),
@@ -214,7 +236,7 @@ class _ContinueCard extends StatelessWidget {
         MobileProgress(done: step),
         const SizedBox(height: 10),
         Row(children: [
-          Expanded(child: Text('${s.moduleOf(dataset).label} · $stepName (step $step of 4)', style: TextStyle(color: z.textSecondary, fontSize: 13))),
+          Expanded(child: Text('$stepName (step $step of 4)', style: TextStyle(color: z.textSecondary, fontSize: 13))),
           Text('Resume →', style: TextStyle(color: z.text, fontSize: 13, fontWeight: FontWeight.w700)),
         ]),
       ]),

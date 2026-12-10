@@ -76,7 +76,6 @@ class AppState extends ChangeNotifier {
       _prefs.remove('refreshToken');
     }
     currentDatasetId = _prefs.getString('currentDatasetId');
-    module = moduleFromTag(_prefs.getString('module')) ?? AnalyticsModule.sales;
   }
 
   Future<void> signIn(String email, String password, {required bool remember}) async {
@@ -172,7 +171,6 @@ class AppState extends ChangeNotifier {
 
   // ───────── Navigation ─────────
   AppRoute route = AppRoute.home;
-  AnalyticsModule module = AnalyticsModule.sales;
   String searchQuery = '';
 
   /// Question handed to the Copilot screen from elsewhere (Home, dashboards).
@@ -188,17 +186,10 @@ class AppState extends ChangeNotifier {
     return AppRoute.values.firstWhere((route) => path == '/${route.name}', orElse: () => AppRoute.home);
   }
 
-  void go(AppRoute r, {AnalyticsModule? module}) {
+  void go(AppRoute r) {
     route = r;
     pushPath(r == AppRoute.home ? '/' : '/${r.name}');
-    if (module != null) setModule(module, notify: false);
     notifyListeners();
-  }
-
-  void setModule(AnalyticsModule m, {bool notify = true}) {
-    module = m;
-    _prefs.setString('module', m.tag);
-    if (notify) notifyListeners();
   }
 
   void setSearch(String q) {
@@ -239,10 +230,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  AnalyticsModule moduleOf(Dataset d) => moduleFromDescription(d.description) ?? _moduleOverride(d.id) ?? AnalyticsModule.sales;
-
-  AnalyticsModule? _moduleOverride(String datasetId) => moduleFromTag(_prefs.getString('module:$datasetId'));
-
   Future<Dataset> openDataset(String id, {AppRoute? goTo}) async {
     final d = await api.getDataset(id);
     selectDataset(d);
@@ -254,7 +241,6 @@ class AppState extends ChangeNotifier {
     currentDataset = d;
     currentDatasetId = d.id;
     _prefs.setString('currentDatasetId', d.id);
-    module = moduleOf(d);
     final i = datasets.indexWhere((x) => x.id == d.id);
     if (i >= 0) {
       datasets[i] = d;
@@ -295,10 +281,17 @@ class AppState extends ChangeNotifier {
   }
 
   // ───────── Column mapping (client-side; no backend endpoint) ─────────
+  static final _validMappingKeys = {for (final f in dashboardFields) f.key};
+
   Map<String, String>? mappingFor(String datasetId) {
     final raw = _prefs.getString('mapping:$datasetId');
     if (raw == null) return null;
-    return Map<String, String>.from(jsonDecode(raw));
+    final decoded = Map<String, String>.from(jsonDecode(raw));
+    // Ignore legacy domain-specific mappings (e.g. orderId/employeeId/campaign) so auto-detection runs cleanly.
+    if (decoded.isNotEmpty && decoded.keys.every((k) => !_validMappingKeys.contains(k))) {
+      return null;
+    }
+    return decoded;
   }
 
   void saveMapping(String datasetId, Map<String, String> mapping) {
@@ -320,7 +313,6 @@ class AppState extends ChangeNotifier {
       case 'Deleted':
         return (label: 'Deleted', tone: 'error');
     }
-    if (mappingFor(d.id) == null) return (label: 'Mapping columns', tone: 'warn');
     return (label: 'Results available', tone: 'success');
   }
 

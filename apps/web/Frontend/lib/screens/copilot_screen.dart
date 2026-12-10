@@ -32,8 +32,6 @@ class CopilotScreen extends StatefulWidget {
   State<CopilotScreen> createState() => _CopilotScreenState();
 }
 
-enum _Mode { chat, agent }
-
 class _CopilotScreenState extends State<CopilotScreen> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
@@ -45,9 +43,6 @@ class _CopilotScreenState extends State<CopilotScreen> {
   bool _loadingMessages = false;
   bool _sending = false;
   String? _error;
-  _Mode _mode = _Mode.chat;
-  final Map<String, List<ToolExecution>> _tools = {};
-  final Map<String, AgentRun> _runs = {};
   DatasetInsights? _insights;
 
   @override
@@ -167,33 +162,9 @@ class _CopilotScreenState extends State<CopilotScreen> {
       });
       _toBottom();
       final content = _withContext(s, text);
-      if (_mode == _Mode.chat) {
-        final reply = await s.api.sendMessage(conv.id, content);
-        if (!mounted) return;
-        setState(() => _messages = [..._messages, reply]);
-      } else {
-        var run = await s.api.createAgentRun(conversationId: conv.id, query: content, datasetId: s.currentDatasetId ?? conv.datasetId);
-        // The run completes synchronously today; poll briefly in case it doesn't.
-        for (var i = 0; i < 20 && (run.status == 'Running' || run.status == 'Pending' || run.status == 'WaitingForTool'); i++) {
-          await Future.delayed(const Duration(milliseconds: 1500));
-          run = await s.api.getAgentRun(run.id);
-        }
-        if (!mounted) return;
-        final tools = await s.api.agentRunTools(run.id);
-        if (!mounted) return;
-        final reply = ChatMessage(
-          id: 'run-${run.id}',
-          role: 'Assistant',
-          content: run.finalResponse ?? run.errorMessage ?? 'The agent finished without an answer.',
-          createdAt: run.completedAt ?? DateTime.now(),
-          agentRunId: run.id,
-        );
-        setState(() {
-          _runs[run.id] = run;
-          _tools[run.id] = tools;
-          _messages = [..._messages, reply];
-        });
-      }
+      final reply = await s.api.sendMessage(conv.id, content);
+      if (!mounted) return;
+      setState(() => _messages = [..._messages, reply]);
       _toBottom();
       _loadConversations();
     } on ApiException catch (e) {
@@ -284,13 +255,10 @@ class _CopilotScreenState extends State<CopilotScreen> {
                   if (_active != null) _delete(_active!);
                 case 'export':
                   if (_messages.isNotEmpty) _exportConversation();
-                case 'mode':
-                  setState(() => _mode = _mode == _Mode.chat ? _Mode.agent : _Mode.chat);
               }
             },
             itemBuilder: (_) => [
               PopupMenuItem(value: 'new', child: Text('New conversation', style: TextStyle(color: z.text))),
-              PopupMenuItem(value: 'mode', child: Text(_mode == _Mode.chat ? 'Switch to Agent mode' : 'Switch to Chat mode', style: TextStyle(color: z.text))),
               if (_active != null) PopupMenuItem(value: 'rename', child: Text('Rename', style: TextStyle(color: z.text))),
               if (_messages.isNotEmpty) PopupMenuItem(value: 'export', child: Text('Export conversation', style: TextStyle(color: z.text))),
               if (_active != null) PopupMenuItem(value: 'delete', child: Text('Delete', style: TextStyle(color: z.errorFg))),
@@ -338,7 +306,6 @@ class _CopilotScreenState extends State<CopilotScreen> {
     final s = context.read<AppState>();
     final active = _active?.id == c.id;
     final ds = c.datasetId == null ? null : s.datasets.where((d) => d.id == c.datasetId).firstOrNull;
-    final module = ds == null ? null : s.moduleOf(ds);
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Material(
@@ -354,7 +321,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: z.text, fontSize: 13.5, fontWeight: active ? FontWeight.w600 : FontWeight.w500)),
                   const SizedBox(height: 2),
-                  Text('${module?.label ?? 'General'} · ${fmtRelative(c.lastActivity).toLowerCase()}', style: TextStyle(color: z.textMuted, fontSize: 12)),
+                  Text('${ds?.name ?? 'General'} · ${fmtRelative(c.lastActivity).toLowerCase()}', style: TextStyle(color: z.textMuted, fontSize: 12)),
                 ]),
               ),
               PopupMenuButton<String>(
@@ -376,7 +343,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
   Widget _conversation(BuildContext context) {
     final z = context.z;
     final s = context.watch<AppState>();
-    final suggestions = s.module.copilotSuggestions;
+    const suggestions = copilotSuggestions;
     final mobile = isMobileLayout(context);
     final side = mobile ? 16.0 : 32.0;
     final chips = [
@@ -400,7 +367,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
                   if (_messages.isEmpty)
                     EmptyState(
                       icon: Icons.auto_awesome_outlined,
-                      title: 'Ask about your ${s.module.label} results',
+                      title: 'Ask about your dataset results',
                       message: s.currentDataset == null
                           ? 'Open a dataset first so the Copilot can ground its answers in your calculated results.'
                           : 'Answers are grounded in the results calculated for ${s.currentDataset!.originalFileName}.',
@@ -412,7 +379,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
                       child: Row(children: [
                         const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
                         const SizedBox(width: 10),
-                        Text(_mode == _Mode.agent ? 'Agent is working…' : 'Copilot is thinking…', style: TextStyle(color: z.textMuted, fontSize: 13)),
+                        Text('Copilot is thinking…', style: TextStyle(color: z.textMuted, fontSize: 13)),
                       ]),
                     ),
                   if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: ErrorBanner(_error!)),
@@ -435,7 +402,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
             Expanded(
               child: ZTextField(
                 controller: _input,
-                hint: 'Ask about your ${s.module.label} results…',
+                hint: 'Ask about your dataset results…',
                 onSubmitted: (_) => _send(),
                 enabled: !_sending,
               ),
@@ -449,38 +416,18 @@ class _CopilotScreenState extends State<CopilotScreen> {
                 child: InkWell(
                   borderRadius: BorderRadius.circular(10),
                   onTap: _sending ? null : _send,
-                  child: const SizedBox(width: 46, height: 46, child: Icon(Icons.send_rounded, color: Colors.white, size: 20)),
+                  child: SizedBox(width: 46, height: 46, child: Icon(Icons.send_rounded, color: z.onBrand, size: 20)),
                 ),
               ),
             ),
           ]),
-          if (!mobile) const SizedBox(height: 10),
-          if (!mobile) Row(children: [
-            Text('Mode:', style: TextStyle(color: z.textMuted, fontSize: 12.5)),
-            const SizedBox(width: 8),
-            SegmentedButton<_Mode>(
-              style: SegmentedButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                backgroundColor: z.surface2,
-                selectedBackgroundColor: z.brandSoft,
-                foregroundColor: z.textSecondary,
-                selectedForegroundColor: z.text,
-                side: BorderSide(color: z.border),
-                textStyle: const TextStyle(fontSize: 12.5),
-              ),
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(value: _Mode.chat, label: Text('Chat'), tooltip: 'Conversation messages'),
-                ButtonSegment(value: _Mode.agent, label: Text('Agent'), tooltip: 'Agent run with tool executions'),
-              ],
-              selected: {_mode},
-              onSelectionChanged: (v) => setState(() => _mode = v.first),
+          if (!mobile) const SizedBox(height: 8),
+          if (!mobile)
+            Text(
+              'Numbers come only from the analytics engine. Look for ◆ tags to see each figure’s source.',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: z.textMuted, fontSize: 12.5),
             ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Text('Numbers come only from the analytics engine. Look for ◆ tags to see each figure’s source.', overflow: TextOverflow.ellipsis, style: TextStyle(color: z.textMuted, fontSize: 12.5)),
-            ),
-          ]),
         ]),
       ),
     ]);
@@ -498,20 +445,18 @@ class _CopilotScreenState extends State<CopilotScreen> {
           margin: EdgeInsets.only(bottom: 16, left: isMobileLayout(context) ? 40 : 80),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: BoxDecoration(color: z.brand, borderRadius: BorderRadius.circular(14).copyWith(bottomRight: const Radius.circular(4))),
-          child: SelectableText(text, style: const TextStyle(color: Colors.white, fontSize: 14.5, height: 1.45)),
+          child: SelectableText(text, style: TextStyle(color: z.onBrand, fontSize: 14.5, height: 1.45)),
         ),
       );
     }
-    final tools = m.agentRunId == null ? null : _tools[m.agentRunId];
-    final run = m.agentRunId == null ? null : _runs[m.agentRunId];
     return Container(
       margin: EdgeInsets.only(bottom: 18, right: isMobileLayout(context) ? 0 : 80),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Container(
           width: 32,
           height: 32,
-          decoration: BoxDecoration(color: ZColors.sales, borderRadius: BorderRadius.circular(9)),
-          child: const Icon(Icons.auto_awesome, size: 16, color: Colors.white),
+          decoration: BoxDecoration(color: z.brand, borderRadius: BorderRadius.circular(9)),
+          child: Icon(Icons.auto_awesome, size: 16, color: z.onBrand),
         ),
         const SizedBox(width: 12),
         Expanded(
@@ -520,13 +465,6 @@ class _CopilotScreenState extends State<CopilotScreen> {
             decoration: BoxDecoration(color: z.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: z.border)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               RichAnswer(text),
-              if (run != null || tools != null) ...[
-                const SizedBox(height: 12),
-                Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                  if (run != null) Pill('Agent · ${run.status} · ${run.toolCallCount}/${run.maxToolCalls} tools', tone: run.status == 'Completed' ? Tone.success : Tone.warn),
-                  for (final t in tools ?? <ToolExecution>[]) SourceTag('${t.toolName}${t.durationMs != null ? ' · ${t.durationMs} ms' : ''}'),
-                ]),
-              ],
               const SizedBox(height: 12),
               Wrap(spacing: 14, crossAxisAlignment: WrapCrossAlignment.center, children: [
                 ZLink('Open in dashboard →', onTap: () => s.go(AppRoute.dashboard)),
@@ -546,9 +484,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
 
   static void _noop() {}
 
-  /// "Context: Sales · sales_q3_orders.xlsx" picker under the mobile header.
   Widget _mobileContextBar(BuildContext context) {
-    final z = context.z;
     final s = context.watch<AppState>();
     final d = s.currentDataset;
     return Padding(
@@ -557,13 +493,11 @@ class _CopilotScreenState extends State<CopilotScreen> {
         Flexible(
           child: MobileChip(
             icon: Icons.dataset_outlined,
-            label: d == null ? 'Context: no dataset' : 'Context: ${s.moduleOf(d).label} · ${d.originalFileName}',
+            label: d == null ? 'Context: no dataset' : 'Context: ${d.originalFileName}',
             dropdown: true,
             onTap: () => _contextSheet(context),
           ),
         ),
-        const SizedBox(width: 8),
-        Text(_mode == _Mode.agent ? 'Agent' : 'Chat', style: TextStyle(color: z.textMuted, fontSize: 12, fontWeight: FontWeight.w600)),
       ]),
     );
   }
@@ -612,9 +546,9 @@ class _CopilotScreenState extends State<CopilotScreen> {
           Text('DATASET', style: TextStyle(color: z.textFaint, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.8)),
           for (final x in s.datasets.take(10))
             MobileListRow(
-              dot: s.moduleOf(x).accent,
+              dot: x.id == d?.id ? z.brand : z.textFaint,
               title: x.originalFileName,
-              subtitle: s.moduleOf(x).title,
+              subtitle: x.name,
               trailing: x.id == d?.id ? Icon(Icons.check_rounded, color: z.successFg) : null,
               onTap: () async {
                 Navigator.pop(ctx);
@@ -625,7 +559,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
           const SizedBox(height: 14),
           Text('CALCULATED RESULTS SHARED', style: TextStyle(color: z.textFaint, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.8)),
           const SizedBox(height: 8),
-          if (dash == null) Text('Open the ${s.module.label} dashboard to calculate KPIs the Copilot can use.', style: TextStyle(color: z.textMuted, fontSize: 13)),
+          if (dash == null) Text('Open the Dashboard to calculate KPIs the Copilot can use.', style: TextStyle(color: z.textMuted, fontSize: 13)),
           for (final r in dash?.sharedResults ?? <String>[])
             Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text('✓  $r', style: TextStyle(color: z.textSecondary, fontSize: 13.5))),
         ]);
@@ -657,11 +591,11 @@ class _CopilotScreenState extends State<CopilotScreen> {
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(color: z.surface2, borderRadius: BorderRadius.circular(10)),
           child: Row(children: [
-            Container(width: 10, height: 10, decoration: BoxDecoration(color: d == null ? z.textFaint : s.moduleOf(d).accent, shape: BoxShape.circle)),
+            Container(width: 10, height: 10, decoration: BoxDecoration(color: d == null ? z.textFaint : z.brand, shape: BoxShape.circle)),
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(d == null ? 'No dataset' : s.moduleOf(d).title, style: TextStyle(color: z.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
+                Text(d == null ? 'No dataset' : d.name, style: TextStyle(color: z.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
                 Text(d?.originalFileName ?? 'Open a dataset to ground answers', overflow: TextOverflow.ellipsis, style: TextStyle(color: z.textMuted, fontSize: 12.5)),
               ]),
             ),
@@ -672,7 +606,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
         const SizedBox(height: 18),
         Text('CALCULATED RESULTS SHARED', style: TextStyle(color: z.textFaint, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.8)),
         const SizedBox(height: 10),
-        if (shared.isEmpty) Text('Open the ${s.module.label} dashboard to calculate KPIs the Copilot can use.', style: TextStyle(color: z.textMuted, fontSize: 13, height: 1.45)),
+        if (shared.isEmpty) Text('Open the Dashboard to calculate KPIs the Copilot can use.', style: TextStyle(color: z.textMuted, fontSize: 13, height: 1.45)),
         for (final r in shared)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),

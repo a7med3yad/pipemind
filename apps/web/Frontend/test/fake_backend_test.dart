@@ -8,7 +8,6 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:project_de_finale_desktop_app/core/app_state.dart';
-import 'package:project_de_finale_desktop_app/core/modules.dart';
 import 'package:project_de_finale_desktop_app/core/theme.dart';
 import 'package:project_de_finale_desktop_app/main.dart';
 
@@ -60,7 +59,7 @@ final _quality = {
 final _dataset = {
   'id': _dsId,
   'name': 'sales_q3_orders',
-  'description': '[module:sales]',
+  'description': null,
   'originalFileName': 'sales_q3_orders.xlsx',
   'fileFormat': 'xlsx',
   'fileSizeBytes': 2400000,
@@ -78,7 +77,7 @@ Map<String, dynamic> _metrics(Map<String, dynamic> req) {
   final out = <String, dynamic>{};
   if (types.contains('numeric_summary')) {
     out['numeric_summary'] = {
-      for (final v in values) v: {'sum': v == 'Total Amount' ? 8450000.0 : 38700.0, 'mean': 1.0, 'median': 1.0, 'min': 0.0, 'max': 1.0},
+      for (final v in values) v: {'sum': v == 'Total Amount' ? 8450000.0 : 38700.0, 'mean': 1.0, 'median': 1.0, 'min': 0.0, 'max': 1.0, 'count': 12480},
     };
   }
   if ((types.contains('group_aggregation') || types.contains('group_counts')) && by != null) {
@@ -98,14 +97,17 @@ Map<String, dynamic> _metrics(Map<String, dynamic> req) {
         'counts': [for (var i = 0; i < labels.length; i++) 630 - i],
       };
     }
-    if (types.contains('group_aggregation')) out['group_aggregation'] = {
-      for (final v in values)
-        v: {
-          'labels': labels,
-          'sum': [for (var i = 0; i < labels.length; i++) (v == 'Qty' ? 2000.0 : 600000.0) - i * 10],
-          'mean': [for (var i = 0; i < labels.length; i++) 5.0],
-        },
-    };
+    if (types.contains('group_aggregation')) {
+      out['group_aggregation'] = {
+        for (final v in values)
+          v: {
+            'labels': labels,
+            'sum': [for (var i = 0; i < labels.length; i++) (v == 'Qty' ? 2000.0 : 600000.0) - i * 10],
+            'mean': [for (var i = 0; i < labels.length; i++) 5.0],
+            'count': [for (var i = 0; i < labels.length; i++) 100],
+          },
+      };
+    }
   }
   return out;
 }
@@ -161,8 +163,10 @@ void main() {
 
     await settle();
     // Home: recent sessions from GET /datasets.
+    expect(find.text('AutoML Experiments'), findsWidgets);
+    expect(find.text('Trained Models'), findsWidgets);
     expect(find.text('sales_q3_orders.xlsx'), findsWidgets);
-    expect(find.text('Mapping columns'), findsOneWidget);
+    expect(find.text('Results available'), findsOneWidget);
 
     await tester.runAsync(() => s.openDataset(_dsId));
     s.go(AppRoute.profile);
@@ -173,28 +177,26 @@ void main() {
 
     s.go(AppRoute.mapping);
     await settle();
-    expect(find.text('Sales fields'), findsOneWidget);
-    expect(find.textContaining('matched 9 of 9'), findsOneWidget);
+    expect(find.text('Dataset roles'), findsOneWidget);
+    expect(find.textContaining('detected 5 of 5'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Calculate KPIs & build dashboard'));
+    await tester.ensureVisible(find.text('Build dashboard'));
     await tester.pump();
-    await tester.tap(find.text('Calculate KPIs & build dashboard'));
+    await tester.tap(find.text('Build dashboard'));
     await settle();
     await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 300)));
     await settle();
     expect(s.route, AppRoute.dashboard);
-    expect(s.module, AnalyticsModule.sales);
     expect(find.text('EGP 8.45M'), findsOneWidget);
-    expect(find.text('9,812'), findsOneWidget);
-    expect(find.text('Monthly revenue'), findsOneWidget);
-    expect(find.text('Revenue by region'), findsOneWidget);
-    expect(find.text('Top products'), findsOneWidget);
-    expect(find.text('Wireless Mouse'), findsWidgets);
+    expect(find.text('Total Amount over time'), findsOneWidget);
+    expect(find.text('Total Amount by Category'), findsOneWidget);
+    expect(find.text('Region share'), findsOneWidget);
+    expect(find.text('Breakdown by Category'), findsOneWidget);
 
     s.go(AppRoute.copilot);
     await settle();
     expect(find.text('Context in use'), findsOneWidget);
-    expect(find.text('Total Revenue'), findsOneWidget);
+    expect(find.text('Total Amount'), findsOneWidget);
 
     s.go(AppRoute.reports);
     await settle();

@@ -19,8 +19,7 @@ import 'copilot_screen.dart' show cleanAiText;
 import 'forecast_dialog.dart';
 
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key, required this.module});
-  final AnalyticsModule module;
+  const DashboardScreen({super.key});
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -34,13 +33,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _usingSuggested = false;
   bool _insightsLoading = false;
   String? _insightsError;
-
-  AnalyticsModule get m => widget.module;
+  String? _loadedDatasetId;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final activeId = context.watch<AppState>().currentDatasetId;
+    if (!_loading && activeId != null && activeId != _loadedDatasetId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _load();
+      });
+    }
   }
 
   Future<void> _load({bool force = false}) async {
@@ -51,30 +60,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
     try {
       if (s.datasets.isEmpty) await s.refreshDatasets();
-      // Use the current dataset if it belongs to this module, else the latest one that does.
-      Dataset? d = s.currentDataset != null && s.moduleOf(s.currentDataset!) == m ? s.currentDataset : null;
+      Dataset? d = s.currentDataset;
       if (d == null) {
-        final candidates = s.datasets.where((x) => s.moduleOf(x) == m && (x.status == 'Ready' || x.status == 'Analyzed')).toList();
-        if (candidates.isNotEmpty) d = await s.openDataset(candidates.first.id);
+        final ready = s.datasets.where((x) => x.status == 'Ready' || x.status == 'Analyzed').toList();
+        final pick = ready.isNotEmpty ? ready.first : (s.datasets.isNotEmpty ? s.datasets.first : null);
+        if (pick != null) d = await s.openDataset(pick.id);
       } else if (d.profile == null) {
         d = await s.openDataset(d.id);
       }
       _dataset = d;
+      _loadedDatasetId = d?.id;
       if (d == null) return;
 
       var mapping = s.mappingFor(d.id);
       _usingSuggested = mapping == null;
       if (mapping == null) {
         final profile = d.profile ?? await s.api.getProfile(d.id);
-        final cols = profile.columns.map((c) => c.name).toList();
-        final sug = suggestMapping(m, cols, types: {for (final c in profile.columns) c.name: c.type});
-        mapping = {for (final e in sug.entries) if (e.value.column != null) e.key: e.value.column!};
+        mapping = defaultMappingFromProfile(profile);
       }
 
-      if (!force && s.dashboards[d.id] != null && s.dashboards[d.id]!.module == m) {
+      if (!force && s.dashboards[d.id] != null) {
         _data = s.dashboards[d.id];
       } else {
-        _data = await DashboardEngine(s.api, d, m, mapping, s.currency).build();
+        _data = await DashboardEngine(s.api, d, mapping, s.currency).build();
         s.dashboards[d.id] = _data!;
       }
     } on ApiException catch (e) {
@@ -96,7 +104,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final answer = await s.api.analyze(
         d.id,
         'Show up to three useful numerical facts from the stored dataset evidence, '
-        'such as totals, group counts, or missing-value counts.',
+        'such as totals, averages, group counts, or missing-value counts.',
       );
       s.dashboardInsights[d.id] = cleanAiText(answer);
     } on ApiException catch (e) {
@@ -126,7 +134,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         }
       }
     }
-    await saveBytes(context, Uint8List.fromList(utf8.encode(b.toString())), '${d.name}_${m.tag}_dashboard.csv', extensions: ['csv']);
+    await saveBytes(context, Uint8List.fromList(utf8.encode(b.toString())), '${d.name}_dashboard.csv', extensions: ['csv']);
   }
 
   Future<void> _downloadTable(Panel p) async {
@@ -138,53 +146,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
-    final z = context.z;
     return AppShell(
-      breadcrumb: 'Dashboards / ${m.title}',
-      title: '${m.label} dashboard',
+      breadcrumb: _dataset == null ? 'Dashboard' : 'Dashboard / ${_dataset!.originalFileName}',
+      title: 'Dashboard',
       actions: [
-        Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(color: z.surface2, borderRadius: BorderRadius.circular(10), border: Border.all(color: z.border)),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            for (final x in AnalyticsModule.values)
-              Material(
-                color: x == m ? z.brandSoft : Colors.transparent,
-                borderRadius: BorderRadius.circular(7),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(7),
-                  onTap: x == m ? null : () => s.go(AppRoute.dashboard, module: x),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    child: Row(children: [
-                      Container(width: 9, height: 9, decoration: BoxDecoration(color: x.accent, border: z.onRed ? Border.all(color: Colors.white, width: 1.5) : null, shape: BoxShape.circle)),
-                      const SizedBox(width: 8),
-                      Text(x.label, style: TextStyle(color: x == m ? z.text : z.navInactive, fontSize: 13, fontWeight: FontWeight.w600)),
-                    ]),
-                  ),
-                ),
-              ),
-          ]),
-        ),
+        if (_dataset != null)
+          ZButton(
+            label: 'Configure columns',
+            style: ZButtonStyle.outline,
+            icon: Icons.compare_arrows_rounded,
+            height: 40,
+            onPressed: () => s.go(AppRoute.mapping),
+          ),
       ],
       mobile: MobileChrome(
-        title: 'Dashboards',
-        subtitle: _dataset?.originalFileName ?? m.title,
+        title: 'Dashboard',
+        subtitle: _dataset?.originalFileName ?? 'Any dataset',
         actions: [
           MobileIconButton(icon: Icons.refresh_rounded, label: 'Recalculate', onPressed: _loading ? null : () => _load(force: true)),
           MobileIconButton(icon: Icons.ios_share_rounded, label: 'Export CSV', onPressed: _data == null ? null : _export),
         ],
-        below: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-          child: MobileSegmented<AnalyticsModule>(
-            items: AnalyticsModule.values,
-            selected: m,
-            label: (x) => x.label,
-            dots: (x) => x.accent,
-            strongSelected: false,
-            onSelect: (x) => x == m ? null : s.go(AppRoute.dashboard, module: x),
-          ),
-        ),
         body: _mobileBody(context, s),
         tabBar: true,
       ),
@@ -192,18 +173,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // ───────── Phone layout (design: MobileSales / MobileHR / MobileMarketing) ─────────
+  // ───────── Phone layout ─────────
 
   void _pickDataset(BuildContext context, AppState s) {
-    final list = s.datasets.where((d) => s.moduleOf(d) == m).toList();
+    final list = s.datasets;
     showMobileSheet(
       context,
-      title: '${m.label} datasets',
+      title: 'Datasets',
       builder: (ctx) => Column(children: [
-        if (list.isEmpty) Padding(padding: const EdgeInsets.all(16), child: Text('No ${m.label} datasets yet.', style: TextStyle(color: ctx.z.textMuted))),
+        if (list.isEmpty) Padding(padding: const EdgeInsets.all(16), child: Text('No datasets yet.', style: TextStyle(color: ctx.z.textMuted))),
         for (final d in list)
           MobileListRow(
-            dot: m.accent,
+            dot: d.id == _dataset?.id ? ctx.z.brand : ctx.z.textFaint,
             title: d.originalFileName,
             subtitle: '${s.sessionStatus(d).label} · ${fmtRelative(d.lastActivity)}',
             trailing: d.id == _dataset?.id ? Icon(Icons.check_rounded, color: ctx.z.successFg) : null,
@@ -226,10 +207,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (_loading && _data == null) return const LoadingBox(label: 'Calculating KPIs…', height: 320);
     if (_dataset == null) {
       return EmptyState(
-        icon: m.icon,
-        title: 'No ${m.label} dataset yet',
-        message: 'Upload your ${m.label} export (CSV or Excel) to build this dashboard.',
-        action: ZButton(label: 'Start ${m.label} analysis →', onPressed: () => s.go(AppRoute.upload, module: m)),
+        icon: Icons.dashboard_outlined,
+        title: 'No dataset yet',
+        message: 'Upload any CSV or Excel file to build this dashboard.',
+        action: ZButton(label: 'Upload dataset →', onPressed: () => s.go(AppRoute.upload)),
       );
     }
     if (_error != null && _data == null) return ErrorBanner(_error!, onRetry: () => _load(force: true));
@@ -253,8 +234,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ]),
       ),
       if (_loading) const LinearProgressIndicator(minHeight: 2),
-      if (m == AnalyticsModule.hr) const ErrorBanner('Aggregated view: individual employee records are never shown or sent to the Copilot.', tone: Tone.neutral),
-      if (_usingSuggested) ErrorBanner('Using suggested column mapping. Tap “Mapping” to review it.', tone: Tone.neutral, onRetry: null),
+      if (_usingSuggested) ErrorBanner('Using auto-detected column roles. Tap “Mapping” to customize.', tone: Tone.neutral, onRetry: null),
       if (data.metricsError != null) ErrorBanner('Some results came from the stored profile: ${data.metricsError}', tone: Tone.warn),
       MobileGrid(children: [
         for (final k in data.kpis)
@@ -336,10 +316,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (_loading && _data == null) return const LoadingBox(label: 'Calculating KPIs with the analytics engine…', height: 420);
     if (_dataset == null) {
       return EmptyState(
-        icon: m.icon,
-        title: 'No ${m.label} dataset yet',
-        message: 'Upload your ${m.label} export (CSV or Excel) to build this dashboard.',
-        action: ZButton(label: 'Start ${m.label} analysis →', onPressed: () => s.go(AppRoute.upload, module: m)),
+        icon: Icons.dashboard_outlined,
+        title: 'No dataset yet',
+        message: 'Upload any CSV or Excel file to build this dashboard.',
+        action: ZButton(label: 'Upload dataset →', onPressed: () => s.go(AppRoute.upload)),
       );
     }
     if (_error != null && _data == null) return PageBody(children: [ErrorBanner(_error!, onRetry: () => _load(force: true))]);
@@ -347,21 +327,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final insights = s.dashboardInsights[_dataset!.id];
 
     return PageBody(gap: 20, children: [
-      if (m == AnalyticsModule.hr)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(color: z.hrSoft, borderRadius: BorderRadius.circular(12)),
-          child: Row(children: [
-            const Icon(Icons.shield_outlined, size: 18, color: ZColors.hr),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text('Privacy mode: aggregated view. Individual employee records are hidden and are never sent to the AI Copilot.', style: TextStyle(color: z.text, fontSize: 13.5)),
-            ),
-          ]),
-        ),
       // Filter bar
       Wrap(spacing: 12, runSpacing: 12, crossAxisAlignment: WrapCrossAlignment.end, children: [
-        Padding(padding: const EdgeInsets.only(bottom: 10), child: DatasetPicker(filter: m)),
+        const Padding(padding: EdgeInsets.only(bottom: 10), child: DatasetPicker()),
         ZButton(label: 'Recalculate', style: ZButtonStyle.secondary, icon: Icons.refresh_rounded, height: 40, loading: _loading, onPressed: () => _load(force: true)),
         ZButton(label: 'Export', style: ZButtonStyle.secondary, icon: Icons.download_rounded, height: 40, onPressed: _export),
         ZButton(
@@ -377,9 +345,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ]),
       if (_usingSuggested)
         Row(children: [
-          Expanded(child: ErrorBanner('Using suggested column mapping. Review it to make sure every KPI uses the right column.', tone: Tone.neutral)),
+          const Expanded(child: ErrorBanner('Using auto-detected column roles. You can customize which columns are charted anytime.', tone: Tone.neutral)),
           const SizedBox(width: 12),
-          ZButton(label: 'Review mapping', style: ZButtonStyle.outline, height: 40, onPressed: () => s.go(AppRoute.mapping)),
+          ZButton(label: 'Customize columns', style: ZButtonStyle.outline, height: 40, onPressed: () => s.go(AppRoute.mapping)),
         ]),
       if (data.metricsError != null)
         ErrorBanner('Some results came from the stored profile because the metrics service returned an error: ${data.metricsError}', tone: Tone.warn),
@@ -408,7 +376,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final z = context.z;
     return LayoutBuilder(builder: (context, c) {
       final n = data.kpis.length;
-      final cols = c.maxWidth >= 1200 ? n.clamp(1, 7) : (c.maxWidth >= 800 ? 3 : 2);
+      final cols = c.maxWidth >= 1200 ? n.clamp(1, 6) : (c.maxWidth >= 800 ? 3 : 2);
       final w = (c.maxWidth - (cols - 1) * 16) / cols;
       return Wrap(spacing: 16, runSpacing: 16, children: [
         for (final k in data.kpis)
@@ -447,6 +415,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _panelCard(BuildContext context, Panel p) {
     final z = context.z;
+    final chartColor = z.link;
     Widget body;
     if (p.unavailable != null) {
       body = Container(
@@ -466,9 +435,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       body = SizedBox(height: 120, child: Center(child: Text('No data to show.', style: TextStyle(color: z.textMuted))));
     } else {
       body = switch (p.kind) {
-        PanelKind.series => SeriesChart(items: p.items, color: m.accent),
-        PanelKind.hbars => HBarList(items: p.items, color: m.accent),
-        PanelKind.vbars => VBarChart(items: p.items, color: m.accent),
+        PanelKind.series => SeriesChart(items: p.items, color: chartColor),
+        PanelKind.hbars => HBarList(items: p.items, color: chartColor),
+        PanelKind.vbars => VBarChart(items: p.items, color: chartColor),
         PanelKind.donut => DonutChart(items: p.items, centerTop: '${p.items.length}', centerBottom: 'groups'),
         PanelKind.table => ZTable(
             columns: p.columns,
@@ -486,7 +455,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
           child: SectionHeader(
             p.title,
             size: 16,
-            // On phones the subtitle goes under the title so it can't squeeze it.
             subtitle: !isTable && isMobileLayout(context) && p.subtitle.isNotEmpty ? p.subtitle : null,
             trailing: isTable
                 ? ZButton(label: 'Download CSV', style: ZButtonStyle.secondary, height: 34, onPressed: () => _downloadTable(p))

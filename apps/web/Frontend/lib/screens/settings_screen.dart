@@ -204,7 +204,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       const SizedBox(height: 20),
       group('AI Copilot & privacy', [
         toggle('Share calculated KPIs', 'Needed for grounded explanations', s.pref('shareKpis', true), (v) => s.setPref('shareKpis', v)),
-        toggle('Allow raw rows in context', 'Off. Personal HR data is always excluded.', false, null),
+        toggle('Allow raw rows in context', 'Off. Raw dataset rows are never sent to the AI.', false, null),
         toggle('Mark general explanations', 'Separates figures from general advice', s.pref('markGeneral', true), (v) => s.setPref('markGeneral', v)),
       ]),
       const SizedBox(height: 20),
@@ -287,23 +287,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ]),
         ]),
-        _section(context, 'Roles & access', 'Roles decide which dashboards and data you can open.', [
-          for (final r in const [('Sales Manager', 'Sales dashboard and reports'), ('Marketing Manager', 'Marketing dashboard and reports'), ('HR Manager', 'HR dashboard · individual records')])
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Row(children: [
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(r.$1, style: TextStyle(color: z.text, fontSize: 14, fontWeight: FontWeight.w600)),
-                    Text(r.$2, style: TextStyle(color: z.textMuted, fontSize: 13)),
-                  ]),
-                ),
-                const Tooltip(message: 'Roles aren’t managed by the PipeMind API yet.', child: Pill('Not managed by server')),
-              ]),
-            ),
-          const SizedBox(height: 6),
-          Text('Your account can open every dashboard for the datasets you uploaded.', style: TextStyle(color: z.textMuted, fontSize: 12.5)),
-        ]),
         _section(context, 'AI Copilot & privacy', 'Control what the Copilot can see.', [
           ToggleRow(
             title: 'Share calculated KPIs with the Copilot',
@@ -319,7 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           ToggleRow(
             title: 'Allow raw rows in Copilot context',
-            subtitle: 'Off. The server never sends raw rows or personal HR data to the AI.',
+            subtitle: 'Off. The server never sends raw dataset rows to the AI.',
             value: false,
             onChanged: null,
           ),

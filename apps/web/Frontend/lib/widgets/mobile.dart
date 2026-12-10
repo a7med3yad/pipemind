@@ -205,7 +205,7 @@ class MobileTabBar extends StatelessWidget {
       padding: EdgeInsets.only(bottom: 8 + MediaQuery.paddingOf(context).bottom),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         item(Icons.home_outlined, 'Home', AppRoute.home, r == AppRoute.home),
-        item(Icons.grid_view_rounded, 'Dashboards', AppRoute.dashboard, r == AppRoute.dashboard),
+        item(Icons.grid_view_rounded, 'Dashboard', AppRoute.dashboard, r == AppRoute.dashboard),
         Expanded(
           child: Center(
             child: Transform.translate(

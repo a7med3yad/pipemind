@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:project_de_finale_desktop_app/core/app_state.dart';
-import 'package:project_de_finale_desktop_app/core/modules.dart';
 import 'package:project_de_finale_desktop_app/core/theme.dart';
 import 'package:project_de_finale_desktop_app/main.dart';
 import 'fake_backend_test.dart' as fb;
@@ -41,12 +40,12 @@ void main() {
 
       await settle();
       expect(find.text('Start a new analysis'), findsOneWidget);
-      expect(find.text('Dashboards'), findsWidgets); // bottom tab bar
+      expect(find.text('Dashboard'), findsWidgets); // bottom tab bar
 
       await tester.runAsync(() => s.openDataset(fb.dsId));
       s.go(AppRoute.upload);
       await settle();
-      expect(find.text('Step 1 of 4 · Choose module & file'), findsOneWidget);
+      expect(find.text('Step 1 of 4 · Upload dataset'), findsOneWidget);
 
       s.go(AppRoute.profile);
       await settle();
@@ -55,13 +54,13 @@ void main() {
 
       s.go(AppRoute.mapping);
       await settle();
-      await tester.tap(find.text('Customer'));
+      await tester.tap(find.text('Group by (category)'));
       await settle();
-      expect(find.text('Which column holds the customer?'), findsOneWidget);
+      expect(find.text('Categorical column for bar breakdowns and summary tables.'), findsOneWidget);
       await tester.tap(find.text('Confirm'));
       await settle();
       await tester.pump(const Duration(seconds: 1));
-      await tester.tap(find.text('Calculate KPIs'));
+      await tester.tap(find.text('Build dashboard'));
       await settle();
       await settle();
       expect(s.route, AppRoute.dashboard);
@@ -72,8 +71,6 @@ void main() {
         await settle();
       }
       expect(find.text('More'), findsWidgets);
-      s.go(AppRoute.dashboard, module: AnalyticsModule.marketing);
-      await settle();
 
       s.signOut();
       await settle();
