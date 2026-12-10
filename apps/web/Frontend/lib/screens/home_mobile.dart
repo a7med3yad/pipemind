@@ -58,7 +58,29 @@ MobileChrome buildMobileHome(BuildContext context) {
           const SizedBox(height: 12),
         ],
 
-        // Compact 2x2 real workspace summary
+        // Compact 2x2 real workspace summary (AutoML & Models first)
+        Row(children: [
+          Expanded(
+            child: _StatMiniCard(
+              label: 'AutoML',
+              value: fmtInt(s.experiments.length),
+              caption: '${s.experiments.where((e) => e.isActive).length} active',
+              icon: Icons.science_outlined,
+              onTap: () => s.go(AppRoute.experiments),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _StatMiniCard(
+              label: 'Trained Models',
+              value: fmtInt(s.models.length),
+              caption: s.models.isEmpty ? 'None trained yet' : 'Ready to predict',
+              icon: Icons.model_training_outlined,
+              onTap: () => s.go(AppRoute.models),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 10),
         Row(children: [
           Expanded(
             child: _StatMiniCard(
@@ -67,28 +89,6 @@ MobileChrome buildMobileHome(BuildContext context) {
               caption: '$analyzedCount analyzed',
               icon: Icons.storage_outlined,
               onTap: () => s.go(AppRoute.upload),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _StatMiniCard(
-              label: 'Experiments',
-              value: fmtInt(s.experiments.length),
-              caption: '${s.experiments.where((e) => e.isActive).length} active',
-              icon: Icons.science_outlined,
-              onTap: () => s.go(AppRoute.experiments),
-            ),
-          ),
-        ]),
-        const SizedBox(height: 10),
-        Row(children: [
-          Expanded(
-            child: _StatMiniCard(
-              label: 'Models',
-              value: fmtInt(s.models.length),
-              caption: s.models.isEmpty ? 'None trained yet' : 'Ready to predict',
-              icon: Icons.model_training_outlined,
-              onTap: () => s.go(AppRoute.models),
             ),
           ),
           const SizedBox(width: 10),
@@ -104,19 +104,31 @@ MobileChrome buildMobileHome(BuildContext context) {
         ]),
         const SizedBox(height: 18),
 
-        // Quick actions
+        // Quick actions (AutoML & Trained Models first)
         SectionHeader('Quick actions', size: 16),
         const SizedBox(height: 10),
         Wrap(spacing: 8, runSpacing: 8, children: [
           ZButton(
+            label: 'AutoML Studio',
+            icon: Icons.science_outlined,
+            onPressed: () => s.go(AppRoute.experiments),
+          ),
+          ZButton(
+            label: 'Trained Models',
+            icon: Icons.model_training_outlined,
+            style: ZButtonStyle.outline,
+            onPressed: () => s.go(AppRoute.models),
+          ),
+          ZButton(
             label: 'Upload dataset',
             icon: Icons.cloud_upload_outlined,
+            style: ZButtonStyle.secondary,
             onPressed: () => s.go(AppRoute.upload),
           ),
           ZButton(
             label: 'Explore analysis',
             icon: Icons.analytics_outlined,
-            style: ZButtonStyle.outline,
+            style: ZButtonStyle.secondary,
             onPressed: () => s.go(s.currentDataset != null ? AppRoute.dashboard : AppRoute.upload),
           ),
           ZButton(

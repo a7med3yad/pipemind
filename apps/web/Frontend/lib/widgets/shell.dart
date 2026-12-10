@@ -108,13 +108,13 @@ class _NavDest {
 }
 
 const _navDestinations = <_NavDest>[
+  _NavDest(AppRoute.experiments, 'AutoML Studio', Icons.science_outlined, Icons.science_rounded, 'MACHINE LEARNING'),
+  _NavDest(AppRoute.models, 'Models & Inference', Icons.model_training_outlined, Icons.model_training_rounded, 'MACHINE LEARNING'),
   _NavDest(AppRoute.home, 'Overview', Icons.dashboard_outlined, Icons.dashboard_rounded, 'WORKSPACE'),
   _NavDest(AppRoute.upload, 'Datasets', Icons.folder_outlined, Icons.folder_rounded, 'WORKSPACE'),
   _NavDest(AppRoute.copilot, 'AI Copilot', Icons.auto_awesome_outlined, Icons.auto_awesome_rounded, 'WORKSPACE'),
   _NavDest(AppRoute.profile, 'Profiling & Cleaning', Icons.fact_check_outlined, Icons.fact_check_rounded, 'ANALYSIS'),
   _NavDest(AppRoute.dashboard, 'Exploratory Analysis', Icons.analytics_outlined, Icons.analytics_rounded, 'ANALYSIS'),
-  _NavDest(AppRoute.experiments, 'AutoML Studio', Icons.science_outlined, Icons.science_rounded, 'MACHINE LEARNING'),
-  _NavDest(AppRoute.models, 'Models & Inference', Icons.model_training_outlined, Icons.model_training_rounded, 'MACHINE LEARNING'),
   _NavDest(AppRoute.reports, 'Reports', Icons.description_outlined, Icons.description_rounded, 'OUTPUTS'),
   _NavDest(AppRoute.settings, 'Settings', Icons.settings_outlined, Icons.settings_rounded, 'SYSTEM'),
 ];

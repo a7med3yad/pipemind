@@ -43,8 +43,6 @@ class CopilotScreen extends StatefulWidget {
   State<CopilotScreen> createState() => _CopilotScreenState();
 }
 
-enum _Mode { chat, agent }
-
 class _CopilotScreenState extends State<CopilotScreen> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
@@ -58,11 +56,8 @@ class _CopilotScreenState extends State<CopilotScreen> {
   String _streamingContent = '';
   String? _lastFailedPrompt;
   String? _error;
-  _Mode _mode = _Mode.chat;
   bool _userScrolledUp = false;
   StreamSubscription<CopilotStreamEvent>? _streamSub;
-  final Map<String, List<ToolExecution>> _tools = {};
-  final Map<String, AgentRun> _runs = {};
   DatasetInsights? _insights;
 
   @override
@@ -242,34 +237,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
       _toBottom(force: true);
 
       final content = _withContext(s, text);
-      if (_mode == _Mode.chat) {
-        await _sendStreamingOrFallback(s, conv.id, content);
-      } else {
-        var run = await s.api.createAgentRun(
-          conversationId: conv.id,
-          query: content,
-          datasetId: s.currentDatasetId ?? conv.datasetId,
-        );
-        for (var i = 0; i < 20 && (run.status == 'Running' || run.status == 'Pending' || run.status == 'WaitingForTool'); i++) {
-          await Future.delayed(const Duration(milliseconds: 1500));
-          run = await s.api.getAgentRun(run.id);
-        }
-        if (!mounted) return;
-        final tools = await s.api.agentRunTools(run.id);
-        if (!mounted) return;
-        final reply = ChatMessage(
-          id: 'run-${run.id}',
-          role: 'Assistant',
-          content: run.finalResponse ?? run.errorMessage ?? 'The agent finished without an answer.',
-          createdAt: run.completedAt ?? DateTime.now(),
-          agentRunId: run.id,
-        );
-        setState(() {
-          _runs[run.id] = run;
-          _tools[run.id] = tools;
-          _messages = [..._messages, reply];
-        });
-      }
+      await _sendStreamingOrFallback(s, conv.id, content);
       _toBottom();
       _loadConversations();
     } on ApiException catch (e) {
@@ -427,7 +395,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
       scroll: false,
       actions: [
         const DatasetPicker(),
-        Pill(_mode == _Mode.agent ? 'Agent mode' : 'Streaming Markdown', tone: Tone.info),
+        const Pill('Streaming Markdown', tone: Tone.info),
       ],
       mobile: MobileChrome(
         title: 'AI Copilot',
@@ -446,13 +414,10 @@ class _CopilotScreenState extends State<CopilotScreen> {
                   if (_active != null) _delete(_active!);
                 case 'export':
                   if (_messages.isNotEmpty) _exportConversation();
-                case 'mode':
-                  setState(() => _mode = _mode == _Mode.chat ? _Mode.agent : _Mode.chat);
               }
             },
             itemBuilder: (_) => [
               PopupMenuItem(value: 'new', child: Text('New conversation', style: TextStyle(color: z.text))),
-              PopupMenuItem(value: 'mode', child: Text(_mode == _Mode.chat ? 'Switch to Agent mode' : 'Switch to Chat mode', style: TextStyle(color: z.text))),
               if (_active != null) PopupMenuItem(value: 'rename', child: Text('Rename', style: TextStyle(color: z.text))),
               if (_messages.isNotEmpty) PopupMenuItem(value: 'export', child: Text('Export Markdown', style: TextStyle(color: z.text))),
               if (_active != null) PopupMenuItem(value: 'delete', child: Text('Delete', style: TextStyle(color: z.errorFg))),
@@ -595,7 +560,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
                         child: Row(children: [
                           const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
                           const SizedBox(width: 10),
-                          Text(_mode == _Mode.agent ? 'Agent is executing analysis…' : 'Copilot is generating…', style: TextStyle(color: z.textMuted, fontSize: 13)),
+                          Text('Copilot is generating…', style: TextStyle(color: z.textMuted, fontSize: 13)),
                         ]),
                       ),
                     if (_error != null)
@@ -663,7 +628,7 @@ class _CopilotScreenState extends State<CopilotScreen> {
               ),
             ),
             const SizedBox(width: 10),
-            if (_sending && _mode == _Mode.chat)
+            if (_sending)
               Tooltip(
                 message: 'Stop generating',
                 child: Material(
@@ -692,28 +657,11 @@ class _CopilotScreenState extends State<CopilotScreen> {
           ]),
           if (!mobile) ...[
             const SizedBox(height: 8),
-            Row(children: [
-              Text('Mode:', style: TextStyle(color: z.textMuted, fontSize: 12)),
-              const SizedBox(width: 8),
-              SegmentedButton<_Mode>(
-                style: SegmentedButton.styleFrom(visualDensity: VisualDensity.compact, textStyle: const TextStyle(fontSize: 12)),
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(value: _Mode.chat, label: Text('Chat (SSE)'), tooltip: 'Streaming Markdown chat'),
-                  ButtonSegment(value: _Mode.agent, label: Text('Agent'), tooltip: 'Agent run with dataset evidence trace'),
-                ],
-                selected: {_mode},
-                onSelectionChanged: _sending ? null : (v) => setState(() => _mode = v.first),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Grounded in calculated statistics and dataset profiles. Code blocks are read-only.',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: z.textMuted, fontSize: 12),
-                ),
-              ),
-            ]),
+            Text(
+              'Grounded in calculated statistics and dataset profiles. Code blocks are read-only.',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: z.textMuted, fontSize: 12),
+            ),
           ],
         ]),
       ),
@@ -771,8 +719,6 @@ class _CopilotScreenState extends State<CopilotScreen> {
       );
     }
 
-    final tools = m.agentRunId == null ? null : _tools[m.agentRunId];
-    final run = m.agentRunId == null ? null : _runs[m.agentRunId];
     return Container(
       margin: EdgeInsets.only(bottom: 16, right: isMobileLayout(context) ? 0 : 64),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -789,13 +735,6 @@ class _CopilotScreenState extends State<CopilotScreen> {
             decoration: BoxDecoration(color: z.surface, borderRadius: BorderRadius.circular(ZRadii.lg), border: Border.all(color: z.border)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               MarkdownRenderer(text),
-              if (run != null || tools != null) ...[
-                const SizedBox(height: 12),
-                Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                  if (run != null) Pill('Agent · ${run.status} · ${run.toolCallCount} tool(s)', tone: run.status == 'Completed' ? Tone.success : Tone.warn),
-                  for (final t in tools ?? <ToolExecution>[]) SourceTag('${t.toolName}${t.durationMs != null ? ' · ${t.durationMs} ms' : ''}'),
-                ]),
-              ],
               const SizedBox(height: 10),
               Wrap(spacing: 14, crossAxisAlignment: WrapCrossAlignment.center, children: [
                 ZLink('Explore data →', onTap: () => s.go(AppRoute.dashboard)),
@@ -815,7 +754,6 @@ class _CopilotScreenState extends State<CopilotScreen> {
   static void _noop() {}
 
   Widget _mobileContextBar(BuildContext context) {
-    final z = context.z;
     final s = context.watch<AppState>();
     final d = s.currentDataset;
     return Padding(
@@ -829,8 +767,6 @@ class _CopilotScreenState extends State<CopilotScreen> {
             onTap: () => _contextSheet(context),
           ),
         ),
-        const SizedBox(width: 8),
-        Text(_mode == _Mode.agent ? 'Agent' : 'Chat', style: TextStyle(color: z.textMuted, fontSize: 12, fontWeight: FontWeight.w600)),
       ]),
     );
   }

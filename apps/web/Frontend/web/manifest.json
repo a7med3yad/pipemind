@@ -1,11 +1,11 @@
 {
-    "name": "PipeMind MLOPS",
+    "name": "PipeMind",
     "short_name": "PipeMind",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#100C09",
-    "theme_color": "#5D3A24",
-    "description": "PipeMind MLOps, AutoML & Data Intelligence Platform.",
+    "background_color": "#0B0B10",
+    "theme_color": "#C9A227",
+    "description": "PipeMind — AutoML & Data Intelligence Platform.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

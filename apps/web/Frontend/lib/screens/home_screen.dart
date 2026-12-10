@@ -51,9 +51,15 @@ class _HomeScreenState extends State<HomeScreen> {
           onPressed: s.refreshWorkspace,
         ),
         ZButton(
-          label: 'Upload dataset',
-          icon: Icons.cloud_upload_outlined,
-          onPressed: () => s.go(AppRoute.upload),
+          label: 'Trained Models',
+          icon: Icons.model_training_outlined,
+          style: ZButtonStyle.outline,
+          onPressed: () => s.go(AppRoute.models),
+        ),
+        ZButton(
+          label: 'AutoML Studio',
+          icon: Icons.science_outlined,
+          onPressed: () => s.go(AppRoute.experiments),
         ),
       ],
       child: PageBody(children: [
@@ -70,13 +76,19 @@ class _HomeScreenState extends State<HomeScreen> {
                   Text(
                     s.currentDataset != null
                         ? 'Active dataset: ${s.currentDataset!.name} (${fmtInt(s.currentDataset!.rowCount)} rows × ${fmtInt(s.currentDataset!.columnCount)} columns).'
-                        : 'Select or upload any structured dataset to begin profiling, exploration, or AutoML.',
+                        : 'Select or upload any structured dataset to launch AutoML, inspect trained models, or explore KPIs.',
                     style: TextStyle(color: z.textMuted, fontSize: 14, height: 1.45),
                   ),
                 ]),
               ),
               const SizedBox(width: 16),
               Wrap(spacing: 10, runSpacing: 10, children: [
+                ZButton(
+                  label: 'Upload dataset',
+                  icon: Icons.cloud_upload_outlined,
+                  style: ZButtonStyle.secondary,
+                  onPressed: () => s.go(AppRoute.upload),
+                ),
                 if (s.currentDataset != null)
                   ZButton(
                     label: 'Open exploratory view',
@@ -117,13 +129,8 @@ class _HomeScreenState extends State<HomeScreen> {
             onRetry: () => s.go(AppRoute.experiments),
           ),
 
-        // Real workspace KPI strip
+        // Real workspace KPI strip (AutoML & Trained Models first)
         KpiGrid(children: [
-          KpiTile(
-            label: 'DATASETS IN WORKSPACE',
-            value: fmtInt(s.datasets.length),
-            caption: s.datasets.isEmpty ? 'Upload CSV, Excel, Parquet, JSON' : '$analyzedCount analyzed · ${fmtCompact(totalRows)} rows',
-          ),
           KpiTile(
             label: 'AUTOML EXPERIMENTS',
             value: fmtInt(s.experiments.length),
@@ -135,23 +142,40 @@ class _HomeScreenState extends State<HomeScreen> {
             caption: s.models.isEmpty ? 'Train a model from Experiments' : 'Latest: ${s.models.first.algorithm}',
           ),
           KpiTile(
+            label: 'DATASETS IN WORKSPACE',
+            value: fmtInt(s.datasets.length),
+            caption: s.datasets.isEmpty ? 'Upload CSV, Excel, Parquet, JSON' : '$analyzedCount analyzed · ${fmtCompact(totalRows)} rows',
+          ),
+          KpiTile(
             label: 'GENERATED REPORTS',
             value: fmtInt(s.reports.length),
             caption: s.reports.isEmpty ? 'HTML, PDF & JSON reports' : 'Ready for preview & export',
           ),
         ]),
 
-        // Quick workflow actions
+        // Quick workflow actions (AutoML & Trained Models first)
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const SectionHeader('Quick workflows', subtitle: 'Jump directly into any stage of the analytical lifecycle'),
+          const SectionHeader('Quick workflows', subtitle: 'Start with AutoML and trained models, or jump to any dataset stage'),
           const SizedBox(height: 12),
           LayoutBuilder(builder: (context, c) {
-            final cols = c.maxWidth >= 960 ? 5 : (c.maxWidth >= 600 ? 3 : 2);
+            final cols = c.maxWidth >= 1080 ? 3 : (c.maxWidth >= 600 ? 2 : 1);
             final actions = [
+              (
+                icon: Icons.science_outlined,
+                title: 'AutoML Studio',
+                sub: 'Plan, train & evaluate models',
+                onTap: () => s.go(AppRoute.experiments),
+              ),
+              (
+                icon: Icons.model_training_outlined,
+                title: 'Trained Models',
+                sub: 'Compare scores & run inference',
+                onTap: () => s.go(AppRoute.models),
+              ),
               (
                 icon: Icons.cloud_upload_outlined,
                 title: 'Upload dataset',
-                sub: 'CSV, XLSX, Parquet, JSON',
+                sub: 'CSV, XLSX — any domain',
                 onTap: () => s.go(AppRoute.upload),
               ),
               (
@@ -162,7 +186,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               (
                 icon: Icons.insights_outlined,
-                title: 'Explore & visualize',
+                title: 'Exploratory Analysis',
                 sub: 'Distributions, correlations, forecast',
                 onTap: () => s.go(s.currentDataset != null ? AppRoute.dashboard : AppRoute.upload),
               ),
@@ -172,12 +196,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 sub: 'Natural-language Q&A & code',
                 onTap: () => s.go(AppRoute.copilot),
               ),
-              (
-                icon: Icons.science_outlined,
-                title: 'Launch AutoML',
-                sub: 'Train & evaluate models',
-                onTap: () => s.go(AppRoute.experiments),
-              ),
             ];
             return GridView.count(
               crossAxisCount: cols,
@@ -185,7 +203,7 @@ class _HomeScreenState extends State<HomeScreen> {
               mainAxisSpacing: 12,
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              childAspectRatio: 2.1,
+              childAspectRatio: 2.8,
               children: [
                 for (final a in actions)
                   _QuickActionTile(icon: a.icon, title: a.title, subtitle: a.sub, onTap: a.onTap),
@@ -193,6 +211,20 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           }),
         ]),
+
+        // Two-column recent Experiments & Trained Models (primary focus)
+        LayoutBuilder(builder: (context, c) {
+          final expCard = _RecentExperimentsCard(experiments: s.experiments, onOpen: () => s.go(AppRoute.experiments));
+          final modCard = _RecentModelsCard(models: s.models, onOpen: () => s.go(AppRoute.models));
+          if (c.maxWidth < 900) {
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [expCard, const SizedBox(height: 16), modCard]);
+          }
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: expCard),
+            const SizedBox(width: 16),
+            Expanded(child: modCard),
+          ]);
+        }),
 
         // Recent datasets table
         ZCard(
@@ -239,20 +271,6 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
           ]),
         ),
-
-        // Two-column recent Experiments & Trained Models
-        LayoutBuilder(builder: (context, c) {
-          final expCard = _RecentExperimentsCard(experiments: s.experiments, onOpen: () => s.go(AppRoute.experiments));
-          final modCard = _RecentModelsCard(models: s.models, onOpen: () => s.go(AppRoute.models));
-          if (c.maxWidth < 900) {
-            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [expCard, const SizedBox(height: 16), modCard]);
-          }
-          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(child: expCard),
-            const SizedBox(width: 16),
-            Expanded(child: modCard),
-          ]);
-        }),
 
         // Platform capabilities discovered from GET /api/v1/capabilities
         if (s.capabilities != null && s.capabilities!.capabilities.isNotEmpty)

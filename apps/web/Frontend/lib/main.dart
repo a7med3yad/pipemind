@@ -29,7 +29,7 @@ class ZAnalystApp extends StatelessWidget {
   Widget build(BuildContext context) {
     final themeMode = context.select<AppState, ThemeMode>((s) => s.themeMode);
     return MaterialApp(
-      title: 'PipeMind MLOPS',
+      title: 'PipeMind',
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
       theme: buildTheme(ZColors.light, Brightness.light),
