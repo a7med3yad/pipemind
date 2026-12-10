@@ -72,6 +72,35 @@ public class ModelController : ControllerBase
         return File(bytes, contentType, fileName);
     }
 
+    public sealed record ModelPredictRequest(List<Dictionary<string, object?>> Records);
+
+    [HttpPost("{id:guid}/predict")]
+    public async Task<IActionResult> Predict(Guid id, [FromBody] ModelPredictRequest request, CancellationToken ct)
+    {
+        if (request.Records is null || request.Records.Count == 0)
+            return BadRequest(new { message = "At least one input record is required." });
+        if (request.Records.Count > 1000)
+            return BadRequest(new { message = "Batch prediction is limited to 1,000 records per request." });
+
+        var payload = JsonSerializer.Serialize(new { records = request.Records });
+        var result = await _models.PredictAsync(GetUserId(), id, payload, ct);
+        return Ok(JsonSerializer.Deserialize<JsonElement>(result));
+    }
+
+    [HttpPost("{id:guid}/validate")]
+    public async Task<IActionResult> Validate(Guid id, CancellationToken ct)
+    {
+        var result = await _models.ValidateAsync(GetUserId(), id, ct);
+        return Ok(JsonSerializer.Deserialize<JsonElement>(result));
+    }
+
+    [HttpGet("{id:guid}/report/pdf")]
+    public async Task<IActionResult> DownloadReportPdf(Guid id, CancellationToken ct)
+    {
+        var (bytes, contentType, fileName) = await _models.DownloadReportPdfAsync(GetUserId(), id, ct);
+        return File(bytes, contentType, fileName);
+    }
+
     private Guid GetUserId() =>
         Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub")!);
 

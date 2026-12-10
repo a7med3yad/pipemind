@@ -14,11 +14,12 @@ public sealed class ReportService : IReportService
     private readonly IAiServiceClient _ai;
     private readonly IFileStorageService _storage;
     private readonly ILogger<ReportService> _log;
-    private readonly IConfiguration _config;
+    private readonly string _legacyReportsRoot;
 
     public ReportService(AppDbContext db, IAiServiceClient ai, IFileStorageService storage, ILogger<ReportService> log, IConfiguration config)
     {
-        _db = db; _ai = ai; _storage = storage; _log = log; _config = config;
+        _db = db; _ai = ai; _storage = storage; _log = log;
+        _legacyReportsRoot = config["Storage:RootPath"] ?? "uploads";
     }
 
     public async Task<AnalystReport> CreateReportAsync(Guid userId, Guid datasetId, string title, string? description,
@@ -107,7 +108,10 @@ public sealed class ReportService : IReportService
                     };
                     var response = await _ai.AnalyzeAsync(JsonSerializer.Serialize(context), ct);
                     using var result = JsonDocument.Parse(response);
-                    aiInsights = result.RootElement.GetProperty("response").GetString();
+                    if (result.RootElement.TryGetProperty("answer", out var ans) && ans.ValueKind == JsonValueKind.String)
+                        aiInsights = ans.GetString();
+                    else if (result.RootElement.TryGetProperty("response", out var resp) && resp.ValueKind == JsonValueKind.String)
+                        aiInsights = resp.GetString();
                 }
                 catch (Exception ex)
                 {
@@ -117,20 +121,43 @@ public sealed class ReportService : IReportService
             }
 
             report.Recommendations = aiInsights;
-
-            // Build HTML report
             report.GeneratedAt = DateTime.UtcNow;
-            var html = BuildHtmlReport(report, dataset, aiInsights);
-            report.Content = html;
 
-            // Save report file
-            var reportDir = Path.Combine(
-                _config["Storage:RootPath"] ?? "uploads",
-                "reports", userId.ToString("N"));
-            Directory.CreateDirectory(reportDir);
-            var reportPath = Path.Combine(reportDir, $"{report.Id:N}.html");
-            await File.WriteAllTextAsync(reportPath, html, ct);
-            report.StoragePath = reportPath;
+            string contentToStore;
+            string ext;
+            if (reportFormat == ReportFormat.Json)
+            {
+                ext = "json";
+                contentToStore = JsonSerializer.Serialize(new
+                {
+                    id = report.Id,
+                    title = report.Title,
+                    description = report.Description,
+                    generatedAt = report.GeneratedAt,
+                    dataset = new
+                    {
+                        dataset.Id,
+                        dataset.Name,
+                        dataset.OriginalFileName,
+                        dataset.FileFormat,
+                        dataset.FileSizeBytes,
+                        dataset.RowCount,
+                        dataset.ColumnCount
+                    },
+                    metrics = report.Metrics is not null ? JsonSerializer.Deserialize<JsonElement>(report.Metrics) : (JsonElement?)null,
+                    anomalies = report.AnomalySummary is not null ? JsonSerializer.Deserialize<JsonElement>(report.AnomalySummary) : (JsonElement?)null,
+                    aiInsights
+                }, new JsonSerializerOptions { WriteIndented = true });
+            }
+            else
+            {
+                ext = "html";
+                contentToStore = BuildHtmlReport(report, dataset, aiInsights);
+            }
+
+            report.Content = contentToStore;
+            await using var reportStream = new MemoryStream(Encoding.UTF8.GetBytes(contentToStore));
+            report.StoragePath = await _storage.SaveObjectAsync("reports/", userId, report.Id, $"{report.Id:N}.{ext}", reportStream, ct);
 
             report.Status = ReportStatus.Completed;
             job.Status = ProcessingJobStatus.Completed;
@@ -176,17 +203,29 @@ public sealed class ReportService : IReportService
         if (report.Status != ReportStatus.Completed)
             throw new InvalidOperationException("Report is not ready for download.");
 
-        if (report.StoragePath is not null && File.Exists(report.StoragePath))
+        var isJson = report.Format == ReportFormat.Json;
+        var contentType = isJson ? "application/json" : "text/html";
+        var ext = isJson ? "json" : "html";
+        var fileName = $"{S3FileStorageService.SanitizeFileName(report.Title)}.{ext}";
+
+        if (!string.IsNullOrWhiteSpace(report.StoragePath))
         {
-            var stream = File.OpenRead(report.StoragePath);
-            return (stream, "text/html", $"{report.Title.Replace(' ', '_')}.html");
+            if (await _storage.ExistsAsync(report.StoragePath, ct))
+            {
+                var stream = await _storage.GetFileStreamAsync(report.StoragePath, ct);
+                return (stream, contentType, fileName);
+            }
+            if (File.Exists(report.StoragePath))
+            {
+                return (File.OpenRead(report.StoragePath), contentType, fileName);
+            }
         }
 
         // Fallback: return content directly
         if (report.Content is not null)
         {
             var stream = new MemoryStream(Encoding.UTF8.GetBytes(report.Content));
-            return (stream, "text/html", $"{report.Title.Replace(' ', '_')}.html");
+            return (stream, contentType, fileName);
         }
 
         throw new InvalidOperationException("Report content not available.");
@@ -197,8 +236,13 @@ public sealed class ReportService : IReportService
         var report = await _db.AnalystReports.FirstOrDefaultAsync(r => r.Id == reportId && r.UserId == userId, ct)
             ?? throw new KeyNotFoundException("Report not found.");
 
-        if (report.StoragePath is not null && File.Exists(report.StoragePath))
-            File.Delete(report.StoragePath);
+        if (!string.IsNullOrWhiteSpace(report.StoragePath))
+        {
+            if (await _storage.ExistsAsync(report.StoragePath, ct))
+                await _storage.DeleteFileAsync(report.StoragePath, ct);
+            else if (File.Exists(report.StoragePath))
+                File.Delete(report.StoragePath);
+        }
 
         _db.AnalystReports.Remove(report);
         await _db.SaveChangesAsync(ct);
@@ -245,11 +289,78 @@ public sealed class ReportService : IReportService
         if (aiInsights is not null)
         {
             sb.AppendLine("<div class=\"section\"><h2>AI Analysis</h2>");
-            sb.AppendLine($"<div>{System.Net.WebUtility.HtmlEncode(aiInsights).Replace("\n", "<br>")}</div></div>");
+            sb.AppendLine($"<div>{RenderMarkdownToSafeHtml(aiInsights)}</div></div>");
         }
 
-        sb.AppendLine("<hr><p class=\"meta\">Report generated by TheAnalyst</p></body></html>");
+        sb.AppendLine("<hr><p class=\"meta\">Report generated by PipeMind</p></body></html>");
         return sb.ToString();
+    }
+
+    internal static string RenderMarkdownToSafeHtml(string markdown)
+    {
+        var lines = markdown.Replace("\r\n", "\n").Split('\n');
+        var sb = new StringBuilder();
+        var inList = false;
+        var inCode = false;
+        foreach (var raw in lines)
+        {
+            var line = raw.TrimEnd();
+            if (line.TrimStart().StartsWith("```", StringComparison.Ordinal))
+            {
+                if (inList) { sb.AppendLine("</ul>"); inList = false; }
+                if (!inCode) { sb.Append("<pre><code>"); inCode = true; }
+                else { sb.AppendLine("</code></pre>"); inCode = false; }
+                continue;
+            }
+            if (inCode)
+            {
+                sb.AppendLine(System.Net.WebUtility.HtmlEncode(raw));
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                if (inList) { sb.AppendLine("</ul>"); inList = false; }
+                continue;
+            }
+            if (line.StartsWith("### ", StringComparison.Ordinal))
+            {
+                if (inList) { sb.AppendLine("</ul>"); inList = false; }
+                sb.AppendLine($"<h4>{FormatInlineMarkdown(line[4..])}</h4>");
+            }
+            else if (line.StartsWith("## ", StringComparison.Ordinal))
+            {
+                if (inList) { sb.AppendLine("</ul>"); inList = false; }
+                sb.AppendLine($"<h3>{FormatInlineMarkdown(line[3..])}</h3>");
+            }
+            else if (line.StartsWith("# ", StringComparison.Ordinal))
+            {
+                if (inList) { sb.AppendLine("</ul>"); inList = false; }
+                sb.AppendLine($"<h3>{FormatInlineMarkdown(line[2..])}</h3>");
+            }
+            else if (line.TrimStart().StartsWith("- ", StringComparison.Ordinal) || line.TrimStart().StartsWith("* ", StringComparison.Ordinal))
+            {
+                if (!inList) { sb.AppendLine("<ul>"); inList = true; }
+                var item = line.TrimStart()[2..];
+                sb.AppendLine($"<li>{FormatInlineMarkdown(item)}</li>");
+            }
+            else
+            {
+                if (inList) { sb.AppendLine("</ul>"); inList = false; }
+                sb.AppendLine($"<p>{FormatInlineMarkdown(line)}</p>");
+            }
+        }
+        if (inList) sb.AppendLine("</ul>");
+        if (inCode) sb.AppendLine("</code></pre>");
+        return sb.ToString();
+    }
+
+    private static string FormatInlineMarkdown(string text)
+    {
+        var encoded = System.Net.WebUtility.HtmlEncode(text);
+        encoded = System.Text.RegularExpressions.Regex.Replace(encoded, @"\*\*(.+?)\*\*", "<strong>$1</strong>");
+        encoded = System.Text.RegularExpressions.Regex.Replace(encoded, @"`([^`]+)`", "<code>$1</code>");
+        encoded = System.Text.RegularExpressions.Regex.Replace(encoded, @"\*(.+?)\*", "<em>$1</em>");
+        return encoded;
     }
 
     private static void AppendJsonSection(StringBuilder sb, string title, string? json)

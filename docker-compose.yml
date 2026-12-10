@@ -451,6 +451,10 @@ volumes:
   prometheus_data:
   grafana_data:
 
+  certbot_conf:
+  certbot_www:
+
+
 # ------------------------------------------------------------
 # INTERNAL NETWORK
 # ------------------------------------------------------------

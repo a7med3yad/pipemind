@@ -32,7 +32,7 @@ public sealed class DatasetService : IDatasetService
         if (file is null || file.Length == 0)
             throw new ArgumentException("Please select a non-empty file.");
 
-        var maxBytes = _config.GetValue<long>("Storage:MaxUploadBytes", 25 * 1024 * 1024);
+        var maxBytes = _config.GetValue<long>("Storage:MaxUploadBytes", 104_857_600);
         if (file.Length > maxBytes)
             throw new ArgumentException($"File exceeds the {maxBytes / (1024 * 1024)} MB limit.");
 
@@ -157,6 +157,29 @@ public sealed class DatasetService : IDatasetService
     public async Task<object?> GetPreviewAsync(Guid ownerId, Guid datasetId, int page, int pageSize, CancellationToken ct)
     {
         var dataset = await GetOwnedDatasetAsync(ownerId, datasetId, ct);
+        try
+        {
+            await using var stream = await _storage.GetFileStreamAsync(dataset.StorageKey, ct);
+            var json = await _ai.PreviewAsync(stream, dataset.OriginalFileName, page, pageSize, ct);
+            using var previewDoc = JsonDocument.Parse(json);
+            var pRoot = previewDoc.RootElement;
+            return new
+            {
+                rows = pRoot.TryGetProperty("total_rows", out var tr) ? tr.GetInt32() : dataset.RowCount,
+                columns = pRoot.TryGetProperty("total_columns", out var tc) ? tc.GetInt32() : dataset.ColumnCount,
+                columnNames = pRoot.TryGetProperty("column_names", out var pcn) ? JsonSerializer.Deserialize<List<string>>(pcn.GetRawText()) : new List<string>(),
+                dtypes = pRoot.TryGetProperty("dtypes", out var pdt) ? JsonSerializer.Deserialize<Dictionary<string, string>>(pdt.GetRawText()) : new Dictionary<string, string>(),
+                sampleRows = pRoot.TryGetProperty("rows", out var pr) ? JsonSerializer.Deserialize<JsonElement>(pr.GetRawText()) : (JsonElement?)null,
+                hasNext = pRoot.TryGetProperty("has_next", out var hn) && hn.GetBoolean(),
+                page,
+                pageSize
+            };
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "Live row preview unavailable for dataset {DatasetId}; falling back to profile metadata.", datasetId);
+        }
+
         if (dataset.ProfileJson is null) return null;
 
         using var doc = JsonDocument.Parse(dataset.ProfileJson);
@@ -164,18 +187,46 @@ public sealed class DatasetService : IDatasetService
 
         var types = ProfileSchema.ReadTypes(root);
 
-        // Return metadata from profile data.
-        var preview = new
+        return new
         {
             rows = dataset.RowCount,
             columns = dataset.ColumnCount,
             columnNames = root.TryGetProperty("column_names", out var cn)
                 ? JsonSerializer.Deserialize<List<string>>(cn.GetRawText()) : types?.Keys.ToList(),
             dtypes = types,
+            sampleRows = Array.Empty<object>(),
+            hasNext = false,
             page,
             pageSize
         };
-        return preview;
+    }
+
+    public async Task<List<ProcessingJob>> GetJobsAsync(Guid ownerId, Guid datasetId, CancellationToken ct)
+    {
+        await GetOwnedDatasetAsync(ownerId, datasetId, ct);
+        return await _db.ProcessingJobs.AsNoTracking()
+            .Where(j => j.DatasetId == datasetId)
+            .OrderByDescending(j => j.CreatedAt)
+            .Take(50)
+            .ToListAsync(ct);
+    }
+
+    public async Task<string> GetDistributionsAsync(Guid ownerId, Guid datasetId, string requestJson, CancellationToken ct)
+    {
+        var dataset = await GetOwnedDatasetAsync(ownerId, datasetId, ct);
+        if (dataset.Status == DatasetStatus.Failed)
+            throw new InvalidOperationException("Dataset profiling failed. Please reprocess before analyzing distributions.");
+        await using var stream = await _storage.GetFileStreamAsync(dataset.StorageKey, ct);
+        return await _ai.DistributionsAsync(stream, dataset.OriginalFileName, requestJson, ct);
+    }
+
+    public async Task<string> GetRecommendationsAsync(Guid ownerId, Guid datasetId, CancellationToken ct)
+    {
+        var dataset = await GetOwnedDatasetAsync(ownerId, datasetId, ct);
+        if (dataset.Status == DatasetStatus.Failed)
+            throw new InvalidOperationException("Dataset profiling failed. Please reprocess first.");
+        await using var stream = await _storage.GetFileStreamAsync(dataset.StorageKey, ct);
+        return await _ai.RecommendationsAsync(stream, dataset.OriginalFileName, ct);
     }
 
     public async Task<object?> GetSchemaAsync(Guid ownerId, Guid datasetId, CancellationToken ct)
@@ -235,6 +286,15 @@ public sealed class DatasetService : IDatasetService
         dataset.Status = DatasetStatus.Profiling;
         dataset.ErrorMessage = null;
 
+        var job = new ProcessingJob
+        {
+            DatasetId = datasetId,
+            JobType = ProcessingJobType.Profiling,
+            Status = ProcessingJobStatus.Running,
+            StartedAt = DateTime.UtcNow
+        };
+        _db.ProcessingJobs.Add(job);
+
         try
         {
             await using var stream = await _storage.GetFileStreamAsync(dataset.StorageKey, ct);
@@ -251,6 +311,8 @@ public sealed class DatasetService : IDatasetService
 
             await using var qualityStream = await _storage.GetFileStreamAsync(dataset.StorageKey, ct);
             dataset.QualityJson = await _ai.QualityAsync(qualityStream, dataset.OriginalFileName, ct);
+            job.Status = ProcessingJobStatus.Completed;
+            job.CompletedAt = DateTime.UtcNow;
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -258,6 +320,9 @@ public sealed class DatasetService : IDatasetService
             _log.LogError(ex, "Reprocessing failed for dataset {DatasetId}", datasetId);
             dataset.Status = DatasetStatus.Failed;
             dataset.ErrorMessage = "Reprocessing failed.";
+            job.Status = ProcessingJobStatus.Failed;
+            job.CompletedAt = DateTime.UtcNow;
+            job.ErrorMessage = ex.Message;
         }
 
         await _db.SaveChangesAsync(ct);

@@ -8,7 +8,6 @@ import 'screens/copilot_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/experiments_screen.dart';
 import 'screens/home_screen.dart';
-import 'screens/mapping_screen.dart';
 import 'screens/models_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/reports_screen.dart';
@@ -57,7 +56,7 @@ class _RootState extends State<_Root> {
       if (!mounted) return;
       final s = context.read<AppState>();
       s.checkHealth();
-      if (s.signedIn) s.refreshDatasets();
+      if (s.signedIn) s.refreshWorkspace();
     });
   }
 
@@ -69,8 +68,7 @@ class _RootState extends State<_Root> {
       AppRoute.home => const HomeScreen(),
       AppRoute.upload => const UploadScreen(),
       AppRoute.profile => const ProfileScreen(),
-      AppRoute.mapping => const MappingScreen(),
-      AppRoute.dashboard => DashboardScreen(key: ValueKey('dash-${s.module.name}'), module: s.module),
+      AppRoute.dashboard => const DashboardScreen(),
       AppRoute.experiments => const ExperimentsScreen(),
       AppRoute.models => const ModelsScreen(),
       AppRoute.copilot => const CopilotScreen(),
