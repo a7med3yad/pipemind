@@ -2,246 +2,328 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/dataset_inspector.dart';
 import '../core/format.dart';
-import '../core/modules.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import '../widgets/common.dart';
-import '../widgets/mobile.dart';
 import '../widgets/shell.dart';
 import 'home_mobile.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final s = context.watch<AppState>();
-    return AppShell(
-      breadcrumb: 'Home',
-      title: '${greeting()}, ${s.user?.firstName ?? ''}',
-      actions: [ZButton(label: 'New analysis', icon: Icons.add_rounded, onPressed: () => s.go(AppRoute.upload))],
-      mobile: const MobileChrome(header: MobileHomeHeader(), body: MobileHome(), tabBar: true),
-      child: PageBody(gap: 28, children: [
-        const _ModuleSection(),
-        const _HowItWorks(),
-        LayoutBuilder(builder: (context, c) {
-          final wide = c.maxWidth >= 900;
-          const recent = _RecentSessions();
-          const copilot = RedChrome(child: _CopilotPromo());
-          if (!wide) return const Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [recent, SizedBox(height: 20), copilot]);
-          return const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(flex: 2, child: recent), SizedBox(width: 20), Expanded(child: copilot)]);
-        }),
-      ]),
-    );
-  }
+  State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _ModuleSection extends StatelessWidget {
-  const _ModuleSection();
+class _HomeScreenState extends State<HomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) context.read<AppState>().refreshWorkspace();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    final s = context.watch<AppState>();
     final z = context.z;
-    final s = context.read<AppState>();
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const SectionHeader('Choose an analytics module', subtitle: 'Every module follows the same guided workflow — learn one, you know them all.', size: 20),
-      const SizedBox(height: 14),
-      LayoutBuilder(builder: (context, c) {
-        final cols = c.maxWidth >= 900 ? 3 : (c.maxWidth >= 600 ? 2 : 1);
-        final w = (c.maxWidth - (cols - 1) * 20) / cols;
-        return Wrap(spacing: 20, runSpacing: 20, children: [
-          for (final m in AnalyticsModule.values)
-            SizedBox(
-              width: w,
-              child: ZCard(
-                padding: const EdgeInsets.all(24),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Row(children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(color: m.soft(z), borderRadius: BorderRadius.circular(12)),
-                      child: Icon(m.icon, color: m.accent, size: 24),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(m.title, style: heading(20, color: z.text)),
-                        Text('Pre-built · ready out of the box', style: TextStyle(color: z.textMuted, fontSize: 13)),
-                      ]),
-                    ),
-                  ]),
-                  const SizedBox(height: 16),
-                  Text(m.description, style: TextStyle(color: z.textSecondary, fontSize: 14, height: 1.5)),
-                  const SizedBox(height: 16),
-                  Wrap(spacing: 6, runSpacing: 6, children: [for (final k in m.kpiChips) Tag(k)]),
-                  const SizedBox(height: 20),
-                  ZButton(label: 'Start ${m.label} analysis →', expand: true, onPressed: () => s.go(AppRoute.upload, module: m)),
+    final firstName = (s.user?.displayName ?? 'there').split(' ').first;
+    final analyzedCount = s.datasets.where((d) => d.status == 'Analyzed').length;
+    final totalRows = s.datasets.fold<int>(0, (sum, d) => sum + (d.rowCount ?? 0));
+    final activeExperiments = s.experiments.where((e) => e.isActive).length;
+    final completedExperiments = s.experiments.where((e) => e.status == 'Completed').length;
+    final failedDatasets = s.datasets.where((d) => d.status == 'Failed').toList();
+    final awaitingApproval = s.experiments.where((e) => e.isWaitingApproval).toList();
+    final failedExperiments = s.experiments.where((e) => e.status == 'Failed').toList();
+
+    return AppShell(
+      breadcrumb: 'Workspace',
+      title: 'Overview',
+      mobile: buildMobileHome(context),
+      actions: [
+        ZButton(
+          label: 'Refresh',
+          icon: Icons.refresh_rounded,
+          style: ZButtonStyle.secondary,
+          onPressed: s.refreshWorkspace,
+        ),
+        ZButton(
+          label: 'Upload dataset',
+          icon: Icons.cloud_upload_outlined,
+          onPressed: () => s.go(AppRoute.upload),
+        ),
+      ],
+      child: PageBody(children: [
+        // Welcome banner
+        ZCard(
+          color: z.surface,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${greeting()}, $firstName', style: heading(24, color: z.text)),
+                  const SizedBox(height: 6),
+                  Text(
+                    s.currentDataset != null
+                        ? 'Active dataset: ${s.currentDataset!.name} (${fmtInt(s.currentDataset!.rowCount)} rows × ${fmtInt(s.currentDataset!.columnCount)} columns).'
+                        : 'Select or upload any structured dataset to begin profiling, exploration, or AutoML.',
+                    style: TextStyle(color: z.textMuted, fontSize: 14, height: 1.45),
+                  ),
                 ]),
               ),
-            ),
-        ]);
-      }),
-    ]);
-  }
-}
-
-class _HowItWorks extends StatelessWidget {
-  const _HowItWorks();
-
-  @override
-  Widget build(BuildContext context) {
-    final z = context.z;
-    const steps = [
-      ('Upload CSV / Excel', 'Drag a file in. No ERP connection needed.'),
-      ('Automatic profiling', 'Missing values, duplicates and types are checked for you.'),
-      ('Smart column mapping', 'PipeMind suggests fields; you confirm.'),
-      ('Dashboards + Copilot', 'KPIs, charts, reports and plain-language answers.'),
-    ];
-    return ZCard(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-      child: LayoutBuilder(builder: (context, c) {
-        final cols = c.maxWidth >= 860 ? 4 : 2;
-        final w = (c.maxWidth - (cols - 1) * 24) / cols;
-        return Wrap(spacing: 24, runSpacing: 16, children: [
-          for (var i = 0; i < steps.length; i++)
-            SizedBox(
-              width: w,
-              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Container(
-                  width: 28,
-                  height: 28,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(color: z.salesSoft, borderRadius: BorderRadius.circular(8)),
-                  child: Text('${i + 1}', style: TextStyle(color: z.link, fontSize: 13, fontWeight: FontWeight.w700)),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(steps[i].$1, style: TextStyle(color: z.text, fontSize: 14, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 2),
-                    Text(steps[i].$2, style: TextStyle(color: z.textMuted, fontSize: 13, height: 1.4)),
-                  ]),
+              const SizedBox(width: 16),
+              Wrap(spacing: 10, runSpacing: 10, children: [
+                if (s.currentDataset != null)
+                  ZButton(
+                    label: 'Open exploratory view',
+                    icon: Icons.analytics_outlined,
+                    style: ZButtonStyle.outline,
+                    onPressed: () => s.go(AppRoute.dashboard),
+                  ),
+                ZButton(
+                  label: 'Ask AI Copilot',
+                  icon: Icons.auto_awesome_outlined,
+                  style: ZButtonStyle.secondary,
+                  onPressed: () => s.go(AppRoute.copilot),
                 ),
               ]),
-            ),
-        ]);
-      }),
-    );
-  }
-}
-
-class _RecentSessions extends StatelessWidget {
-  const _RecentSessions();
-
-  void _open(BuildContext context, AppState s, Dataset d) async {
-    final status = s.sessionStatus(d).label;
-    final route = switch (status) {
-      'File rejected' => AppRoute.profile,
-      'Profiling' || 'Cleaning' => AppRoute.profile,
-      'Mapping columns' => AppRoute.mapping,
-      _ => AppRoute.dashboard,
-    };
-    try {
-      final full = await s.openDataset(d.id);
-      s.go(route, module: s.moduleOf(full));
-    } catch (e) {
-      if (context.mounted) toast(context, e.toString(), error: true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<AppState>();
-    final z = context.z;
-    final q = s.searchQuery.trim().toLowerCase();
-    final rows = s.datasets
-        .where((d) => q.isEmpty || d.originalFileName.toLowerCase().contains(q) || d.name.toLowerCase().contains(q) || s.moduleOf(d).label.toLowerCase().contains(q))
-        .take(q.isEmpty ? 8 : 50)
-        .toList();
-
-    Widget body;
-    if (s.datasetsLoading && s.datasets.isEmpty) {
-      body = const LoadingBox(height: 180);
-    } else if (s.datasetsError != null && s.datasets.isEmpty) {
-      body = Padding(padding: const EdgeInsets.all(20), child: ErrorBanner(s.datasetsError!, onRetry: s.refreshDatasets));
-    } else if (rows.isEmpty) {
-      body = EmptyState(
-        icon: Icons.folder_open_outlined,
-        title: q.isEmpty ? 'No analyses yet' : 'No matches',
-        message: q.isEmpty ? 'Pick a module above and upload a CSV or Excel file to start.' : 'No dataset matches “${s.searchQuery}”.',
-      );
-    } else {
-      body = ZTable(
-        minWidth: 600,
-        columns: const ['Dataset', 'Module', 'Status', 'Updated', ''],
-        rows: [
-          for (final d in rows)
-            [
-              Text(d.originalFileName, overflow: TextOverflow.ellipsis, style: cellText(context, strong: true)),
-              Row(mainAxisSize: MainAxisSize.min, children: [
-                Container(width: 8, height: 8, decoration: BoxDecoration(color: s.moduleOf(d).accent, shape: BoxShape.circle)),
-                const SizedBox(width: 8),
-                Text(s.moduleOf(d).label, style: cellText(context)),
-              ]),
-              Pill(s.sessionStatus(d).label, tone: toneFrom(s.sessionStatus(d).tone)),
-              Text(fmtRelative(d.lastActivity), style: cellText(context, color: z.textMuted, size: 13)),
-              Align(alignment: Alignment.centerRight, child: ZLink('Open', onTap: () => _open(context, s, d))),
             ],
-        ],
-        onRowTap: (i) => _open(context, s, rows[i]),
-      );
-    }
-
-    return ZCard(
-      padding: EdgeInsets.zero,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
-          child: SectionHeader(
-            q.isEmpty ? 'Recent analysis sessions' : 'Search results',
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              if (s.datasetsLoading) const Padding(padding: EdgeInsets.only(right: 12), child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))),
-              IconButton(tooltip: 'Refresh', onPressed: s.refreshDatasets, icon: Icon(Icons.refresh_rounded, size: 18, color: z.textMuted)),
-              ZLink('View all', onTap: () => _showAll(context, s)),
-            ]),
           ),
         ),
-        body,
+
+        // Attention & error banners based on real workspace state
+        if (s.datasetsError != null) ErrorBanner(s.datasetsError!, onRetry: s.refreshWorkspace),
+        if (s.apiHealthy == false)
+          ErrorBanner('Backend API health check failed. Verify connectivity in Settings.', onRetry: s.checkHealth),
+        if (failedDatasets.isNotEmpty)
+          ErrorBanner(
+            '${failedDatasets.length} dataset${failedDatasets.length == 1 ? '' : 's'} failed processing (latest: ${failedDatasets.first.name}).',
+            onRetry: () => s.openDataset(failedDatasets.first.id, goTo: AppRoute.profile),
+          ),
+        if (awaitingApproval.isNotEmpty)
+          ErrorBanner(
+            '${awaitingApproval.length} AutoML experiment${awaitingApproval.length == 1 ? '' : 's'} awaiting execution-plan approval.',
+            tone: Tone.info,
+            onRetry: () => s.go(AppRoute.experiments),
+          ),
+        if (failedExperiments.isNotEmpty)
+          ErrorBanner(
+            '${failedExperiments.length} experiment${failedExperiments.length == 1 ? '' : 's'} failed — inspect logs or retry in Experiments.',
+            tone: Tone.warn,
+            onRetry: () => s.go(AppRoute.experiments),
+          ),
+
+        // Real workspace KPI strip
+        KpiGrid(children: [
+          KpiTile(
+            label: 'DATASETS IN WORKSPACE',
+            value: fmtInt(s.datasets.length),
+            caption: s.datasets.isEmpty ? 'Upload CSV, Excel, Parquet, JSON' : '$analyzedCount analyzed · ${fmtCompact(totalRows)} rows',
+          ),
+          KpiTile(
+            label: 'AUTOML EXPERIMENTS',
+            value: fmtInt(s.experiments.length),
+            caption: '$completedExperiments completed · $activeExperiments active',
+          ),
+          KpiTile(
+            label: 'TRAINED MODELS',
+            value: fmtInt(s.models.length),
+            caption: s.models.isEmpty ? 'Train a model from Experiments' : 'Latest: ${s.models.first.algorithm}',
+          ),
+          KpiTile(
+            label: 'GENERATED REPORTS',
+            value: fmtInt(s.reports.length),
+            caption: s.reports.isEmpty ? 'HTML, PDF & JSON reports' : 'Ready for preview & export',
+          ),
+        ]),
+
+        // Quick workflow actions
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const SectionHeader('Quick workflows', subtitle: 'Jump directly into any stage of the analytical lifecycle'),
+          const SizedBox(height: 12),
+          LayoutBuilder(builder: (context, c) {
+            final cols = c.maxWidth >= 960 ? 5 : (c.maxWidth >= 600 ? 3 : 2);
+            final actions = [
+              (
+                icon: Icons.cloud_upload_outlined,
+                title: 'Upload dataset',
+                sub: 'CSV, XLSX, Parquet, JSON',
+                onTap: () => s.go(AppRoute.upload),
+              ),
+              (
+                icon: Icons.cleaning_services_outlined,
+                title: 'Profile & clean',
+                sub: s.currentDataset?.name ?? 'Inspect schema & outliers',
+                onTap: () => s.go(s.currentDataset != null ? AppRoute.profile : AppRoute.upload),
+              ),
+              (
+                icon: Icons.insights_outlined,
+                title: 'Explore & visualize',
+                sub: 'Distributions, correlations, forecast',
+                onTap: () => s.go(s.currentDataset != null ? AppRoute.dashboard : AppRoute.upload),
+              ),
+              (
+                icon: Icons.auto_awesome_outlined,
+                title: 'Ask AI Copilot',
+                sub: 'Natural-language Q&A & code',
+                onTap: () => s.go(AppRoute.copilot),
+              ),
+              (
+                icon: Icons.science_outlined,
+                title: 'Launch AutoML',
+                sub: 'Train & evaluate models',
+                onTap: () => s.go(AppRoute.experiments),
+              ),
+            ];
+            return GridView.count(
+              crossAxisCount: cols,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              childAspectRatio: 2.1,
+              children: [
+                for (final a in actions)
+                  _QuickActionTile(icon: a.icon, title: a.title, subtitle: a.sub, onTap: a.onTap),
+              ],
+            );
+          }),
+        ]),
+
+        // Recent datasets table
+        ZCard(
+          padding: EdgeInsets.zero,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+              child: SectionHeader(
+                'Recent datasets',
+                subtitle: s.datasets.isEmpty ? 'No datasets uploaded yet' : '${s.datasets.length} datasets stored privately',
+                trailing: ZLink('Upload or manage all', onTap: () => s.go(AppRoute.upload)),
+              ),
+            ),
+            if (s.datasetsLoading && s.datasets.isEmpty)
+              const LoadingBox(label: 'Loading workspace datasets...', height: 160)
+            else if (s.datasets.isEmpty)
+              EmptyState(
+                icon: Icons.table_chart_outlined,
+                title: 'Upload your first dataset',
+                message: 'PipeMind accepts structured data from any field — finance, healthcare, science, engineering, retail, or operations.',
+                action: ZButton(label: 'Upload dataset', icon: Icons.upload_file_outlined, onPressed: () => s.go(AppRoute.upload)),
+              )
+            else
+              ZTable(
+                minWidth: 680,
+                columns: const ['Dataset', 'Rows', 'Columns', 'Quality', 'Status', 'Updated'],
+                numericColumns: const {1, 2, 3},
+                rows: [
+                  for (final d in s.datasets.take(8))
+                    [
+                      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(d.name, overflow: TextOverflow.ellipsis, style: cellText(context, strong: true)),
+                        if (stripModuleTag(d.description).isNotEmpty)
+                          Text(stripModuleTag(d.description), overflow: TextOverflow.ellipsis, style: TextStyle(color: z.textMuted, fontSize: 12)),
+                      ]),
+                      Text(fmtInt(d.rowCount), style: cellText(context)),
+                      Text(fmtInt(d.columnCount), style: cellText(context)),
+                      Text(d.qualityScore != null ? '${d.qualityScore!.toStringAsFixed(0)}%' : '—', style: cellText(context)),
+                      Pill(s.sessionStatus(d).label, tone: toneFrom(s.sessionStatus(d).tone)),
+                      Text(fmtRelative(d.lastActivity), style: TextStyle(color: z.textMuted, fontSize: 12.5)),
+                    ],
+                ],
+                onRowTap: (i) => s.openDataset(s.datasets[i].id, goTo: AppRoute.profile),
+              ),
+          ]),
+        ),
+
+        // Two-column recent Experiments & Trained Models
+        LayoutBuilder(builder: (context, c) {
+          final expCard = _RecentExperimentsCard(experiments: s.experiments, onOpen: () => s.go(AppRoute.experiments));
+          final modCard = _RecentModelsCard(models: s.models, onOpen: () => s.go(AppRoute.models));
+          if (c.maxWidth < 900) {
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [expCard, const SizedBox(height: 16), modCard]);
+          }
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: expCard),
+            const SizedBox(width: 16),
+            Expanded(child: modCard),
+          ]);
+        }),
+
+        // Platform capabilities discovered from GET /api/v1/capabilities
+        if (s.capabilities != null && s.capabilities!.capabilities.isNotEmpty)
+          ZCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              SectionHeader(
+                'Platform capabilities',
+                subtitle: 'Live analytical engines discovered from backend services',
+                size: 16,
+                trailing: Tag(s.capabilities!.e2bConfigured ? 'Sandbox ready' : 'Local Python mode'),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final cap in s.capabilities!.capabilities)
+                    Tooltip(
+                      message: '${cap.description} (${cap.executionMode})',
+                      child: Pill(
+                        cap.name,
+                        tone: cap.available ? Tone.success : Tone.neutral,
+                      ),
+                    ),
+                ],
+              ),
+            ]),
+          ),
       ]),
     );
   }
+}
 
-  void _showAll(BuildContext context, AppState s) {
+class _QuickActionTile extends StatelessWidget {
+  const _QuickActionTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
     final z = context.z;
-    showDialog(
-      context: context,
-      builder: (ctx) => Dialog(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 860, maxHeight: 640),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Padding(padding: const EdgeInsets.all(20), child: SectionHeader('All datasets (${s.datasets.length})', trailing: IconButton(onPressed: () => Navigator.pop(ctx), icon: Icon(Icons.close, color: z.textMuted)))),
+    return Material(
+      color: z.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(ZRadii.lg), side: BorderSide(color: z.border)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(color: z.brandSoft, borderRadius: BorderRadius.circular(ZRadii.md)),
+              child: Icon(icon, size: 19, color: z.brand),
+            ),
+            const SizedBox(width: 12),
             Expanded(
-              child: SingleChildScrollView(
-                child: ZTable(
-                  columns: const ['Dataset', 'Module', 'Rows', 'Status', 'Created'],
-                  rows: [
-                    for (final d in s.datasets)
-                      [
-                        Text(d.originalFileName, overflow: TextOverflow.ellipsis, style: cellText(ctx, strong: true)),
-                        Text(s.moduleOf(d).label, style: cellText(ctx)),
-                        Text(fmtInt(d.rowCount), style: cellText(ctx)),
-                        Pill(s.sessionStatus(d).label, tone: toneFrom(s.sessionStatus(d).tone)),
-                        Text(fmtDate(d.createdAt), style: cellText(ctx, color: z.textMuted, size: 13)),
-                      ],
-                  ],
-                  onRowTap: (i) {
-                    Navigator.pop(ctx);
-                    _open(context, s, s.datasets[i]);
-                  },
-                ),
-              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
+                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: z.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 2),
+                Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: z.textMuted, fontSize: 12)),
+              ]),
             ),
           ]),
         ),
@@ -250,58 +332,84 @@ class _RecentSessions extends StatelessWidget {
   }
 }
 
-class _CopilotPromo extends StatelessWidget {
-  const _CopilotPromo();
+class _RecentExperimentsCard extends StatelessWidget {
+  const _RecentExperimentsCard({required this.experiments, required this.onOpen});
+  final List<MlExperiment> experiments;
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
     final z = context.z;
-    final s = context.read<AppState>();
-    final question = switch (s.module) {
-      AnalyticsModule.sales => 'Which region brings in the most revenue?',
-      AnalyticsModule.hr => 'Which department has the highest turnover?',
-      AnalyticsModule.marketing => 'Which channel has the lowest cost per lead?',
-    };
     return ZCard(
-      color: z.hero,
-      padding: const EdgeInsets.all(22),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(color: z.heroIconBg, borderRadius: BorderRadius.circular(10)),
-            child: Icon(Icons.auto_awesome, color: z.heroIconFg, size: 18),
-          ),
-          const SizedBox(width: 10),
-          Expanded(child: Text('AI Copilot — free & built in', style: heading(18, color: z.heroText))),
-        ]),
-        const SizedBox(height: 14),
-        Text(
-          'Ask about your results in plain language. Every number the Copilot quotes comes from the analytics engine — it never invents figures.',
-          style: TextStyle(color: z.heroTextMuted, fontSize: 14, height: 1.55),
-        ),
-        const SizedBox(height: 14),
-        Material(
-          color: z.heroSoft,
-          borderRadius: BorderRadius.circular(10),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: () => s.askCopilot(question),
-            child: Container(
-              height: 44,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              alignment: Alignment.centerLeft,
+        SectionHeader('Recent experiments', size: 16, trailing: ZLink('Open AutoML', onTap: onOpen)),
+        const SizedBox(height: 12),
+        if (experiments.isEmpty)
+          Text('No AutoML experiments run yet.', style: TextStyle(color: z.textMuted, fontSize: 13.5))
+        else
+          for (final e in experiments.take(5))
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 7),
               child: Row(children: [
-                Icon(Icons.chat_bubble_outline_rounded, size: 16, color: z.heroText),
-                const SizedBox(width: 10),
-                Expanded(child: Text('“$question”', overflow: TextOverflow.ellipsis, style: TextStyle(color: z.heroText, fontSize: 14))),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: z.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    Text(
+                      '${e.taskType ?? 'AutoML'}${e.targetColumn != null ? ' · target: ${e.targetColumn}' : ''} · ${fmtRelative(e.createdAt)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: z.textMuted, fontSize: 12),
+                    ),
+                  ]),
+                ),
+                const SizedBox(width: 8),
+                Pill(
+                  e.status,
+                  tone: e.status == 'Completed'
+                      ? Tone.success
+                      : (e.status == 'Failed' ? Tone.error : (e.isWaitingApproval ? Tone.info : Tone.warn)),
+                ),
               ]),
             ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        ZButton(label: 'Open Copilot', expand: true, onPressed: () => s.go(AppRoute.copilot)),
+      ]),
+    );
+  }
+}
+
+class _RecentModelsCard extends StatelessWidget {
+  const _RecentModelsCard({required this.models, required this.onOpen});
+  final List<MlModel> models;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final z = context.z;
+    return ZCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SectionHeader('Trained models', size: 16, trailing: ZLink('Open registry', onTap: onOpen)),
+        const SizedBox(height: 12),
+        if (models.isEmpty)
+          Text('Trained models from AutoML experiments will appear here.', style: TextStyle(color: z.textMuted, fontSize: 13.5))
+        else
+          for (final m in models.take(5))
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 7),
+              child: Row(children: [
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(m.modelName, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: z.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    Text(
+                      '${m.algorithm} · ${m.primaryMetric ?? 'score'}: ${m.testScore?.toStringAsFixed(3) ?? m.validationScore?.toStringAsFixed(3) ?? '—'} · ${fmtRelative(m.createdAt)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: z.textMuted, fontSize: 12),
+                    ),
+                  ]),
+                ),
+                const SizedBox(width: 8),
+                Tag(m.taskType ?? 'ML'),
+              ]),
+            ),
       ]),
     );
   }

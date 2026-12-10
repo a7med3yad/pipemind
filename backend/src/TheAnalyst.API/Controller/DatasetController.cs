@@ -98,6 +98,17 @@ public class DatasetController : ControllerBase
             version.Id, version.VersionNumber, version.ChangeDescription, version.FileSizeBytes, version.RowCount, version.ColumnCount, version.CreatedAt));
     }
 
+    /// <summary>Get processing jobs history for a dataset.</summary>
+    [HttpGet("{datasetId:guid}/jobs")]
+    [ProducesResponseType(typeof(List<ProcessingJobResponse>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> Jobs(Guid datasetId, CancellationToken ct)
+    {
+        var jobs = await _datasets.GetJobsAsync(GetUserId(), datasetId, ct);
+        return Ok(jobs.Select(j => new ProcessingJobResponse(
+            j.Id, j.JobType.ToString(), j.Status.ToString(), j.ErrorMessage,
+            j.StartedAt, j.CompletedAt, j.RetryCount, j.CreatedAt)));
+    }
+
     /// <summary>Download dataset file.</summary>
     [HttpGet("{datasetId:guid}/download")]
     public async Task<IActionResult> Download(Guid datasetId, CancellationToken ct)
@@ -198,6 +209,22 @@ public class DatasetController : ControllerBase
         return Ok(result);
     }
 
+    public sealed record DistributionsRequest(List<string>? Columns = null, int Bins = 10);
+
+    [HttpPost("{datasetId:guid}/distributions")]
+    public async Task<IActionResult> Distributions(Guid datasetId, [FromBody] DistributionsRequest? request, CancellationToken ct)
+    {
+        var json = await _datasets.GetDistributionsAsync(GetUserId(), datasetId, JsonSerializer.Serialize(request ?? new DistributionsRequest(), AiJsonOptions), ct);
+        return Ok(JsonSerializer.Deserialize<JsonElement>(json));
+    }
+
+    [HttpGet("{datasetId:guid}/recommendations")]
+    public async Task<IActionResult> Recommendations(Guid datasetId, CancellationToken ct)
+    {
+        var json = await _datasets.GetRecommendationsAsync(GetUserId(), datasetId, ct);
+        return Ok(JsonSerializer.Deserialize<JsonElement>(json));
+    }
+
     public sealed record MonthlyForecastRequest(string DateColumn, string TargetColumn, int HorizonMonths, string Aggregation = "sum");
 
     [HttpPost("{datasetId:guid}/forecast")]
@@ -207,6 +234,8 @@ public class DatasetController : ControllerBase
     {
         var dataset = await _datasets.GetAsync(GetUserId(), datasetId, ct);
         if (dataset is null) return NotFound();
+        if (dataset.Status == Domain.Enums.DatasetStatus.Failed)
+            return Conflict(new { message = "Dataset profiling failed. Please reprocess before forecasting." });
         await using var file = await storage.GetFileStreamAsync(dataset.StorageKey, ct);
         var json = await ai.ForecastAsync(file, dataset.OriginalFileName, JsonSerializer.Serialize(request, AiJsonOptions), ct);
         return Ok(JsonSerializer.Deserialize<JsonElement>(json));
