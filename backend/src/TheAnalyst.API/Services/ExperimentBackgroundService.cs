@@ -388,13 +388,20 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
         if (root.TryGetProperty("report", out var rep) && rep.ValueKind == JsonValueKind.Object)
             exp.ReportJson = rep.GetRawText();
 
-        if (root.TryGetProperty("trace", out var tr) && tr.ValueKind == JsonValueKind.Array)
+        var hasTrace = root.TryGetProperty("trace", out var tr) && tr.ValueKind == JsonValueKind.Array;
+        var hasWorkflow = root.TryGetProperty("workflow", out var wf) && wf.ValueKind == JsonValueKind.Object;
+        var hasArtifacts = root.TryGetProperty("artifacts", out var arts) && arts.ValueKind == JsonValueKind.Array;
+        if (hasTrace || hasWorkflow || hasArtifacts)
+        {
             exp.LogsJson = JsonSerializer.Serialize(new
             {
-                trace = tr,
+                trace = hasTrace ? tr : (JsonElement?)null,
                 errors = root.TryGetProperty("errors", out var errs) ? errs : (JsonElement?)null,
-                workflow_error = root.TryGetProperty("workflow_error", out var werr) ? werr : (JsonElement?)null
+                workflow_error = root.TryGetProperty("workflow_error", out var werr) ? werr : (JsonElement?)null,
+                workflow = hasWorkflow ? wf : (JsonElement?)null,
+                artifacts = hasArtifacts ? arts : (JsonElement?)null
             });
+        }
 
         if (exp.Status is ExperimentStatus.Completed or ExperimentStatus.Failed or ExperimentStatus.Cancelled)
         {

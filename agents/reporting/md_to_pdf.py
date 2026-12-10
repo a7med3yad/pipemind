@@ -20,26 +20,35 @@ from reportlab.platypus import (
     ListFlowable, ListItem, KeepTogether, HRFlowable
 )
 
-NAVY = colors.HexColor("#172554")
-ACCENT = colors.HexColor("#534AB7")
-LAVENDER = colors.HexColor("#EEEDFE")
-PALE = colors.HexColor("#F8FAFC")
-INK = colors.HexColor("#1F2937")
-MUTED = colors.HexColor("#64748B")
-BORDER = colors.HexColor("#E2E8F0")
-GREEN = colors.HexColor("#15803D")
-GREEN_BG = colors.HexColor("#DCFCE7")
-AMBER = colors.HexColor("#B45309")
-AMBER_BG = colors.HexColor("#FEF3C7")
-RED = colors.HexColor("#B91C1C")
-RED_BG = colors.HexColor("#FEE2E2")
+# PipeMind brand tokens. Keep all report components on this shared palette.
+DARK_BROWN = colors.HexColor("#482B19")
+PRIMARY = colors.HexColor("#684126")
+ACCENT = colors.HexColor("#8B6245")
+SOFT_BEIGE = colors.HexColor("#F1E8E0")
+CREAM = colors.HexColor("#FAF7F4")
+PAGE_BG = colors.HexColor("#FCFAF8")
+INK = colors.HexColor("#34271F")
+MUTED = colors.HexColor("#85776D")
+BORDER = colors.HexColor("#E9DED5")
+WHITE = colors.white
+GREEN = colors.HexColor("#477454")
+GREEN_BG = colors.HexColor("#EAF1E9")
+AMBER = colors.HexColor("#A66A2C")
+AMBER_BG = colors.HexColor("#F6EEDF")
+RED = colors.HexColor("#A94438")
+RED_BG = colors.HexColor("#F7E9E6")
+
+# Backwards-compatible aliases used by report components.
+NAVY = DARK_BROWN
+LAVENDER = SOFT_BEIGE
+PALE = CREAM
 
 _ss = getSampleStyleSheet()
 ST = {
     "cover": ParagraphStyle("PMCover", parent=_ss["Title"], fontName="Helvetica-Bold",
         fontSize=25, leading=29, textColor=NAVY, alignment=TA_LEFT, spaceAfter=8),
     "eyebrow": ParagraphStyle("PMEyebrow", parent=_ss["Normal"], fontName="Helvetica-Bold",
-        fontSize=7.5, leading=10, textColor=ACCENT, spaceAfter=7),
+        fontSize=7.5, leading=10, textColor=PRIMARY, spaceAfter=7),
     "subtitle": ParagraphStyle("PMSubtitle", parent=_ss["Normal"], fontSize=9.5,
         leading=14, textColor=MUTED, spaceAfter=12),
     "h1": ParagraphStyle("PMH1", parent=_ss["Heading1"], fontName="Helvetica-Bold",
@@ -116,7 +125,7 @@ def _table(rows: list[list[str]], available_width: float):
     cls = LongTable if len(rows) > 12 else Table
     t = cls(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
     commands = [
-        ("BACKGROUND",(0,0),(-1,0),NAVY),
+        ("BACKGROUND",(0,0),(-1,0),DARK_BROWN),
         ("TEXTCOLOR",(0,0),(-1,0),colors.white),
         ("GRID",(0,0),(-1,-1),0.35,BORDER),
         ("VALIGN",(0,0),(-1,-1),"TOP"),
@@ -156,18 +165,20 @@ def _metric_chart(block: list[list[str]], width: float):
         last = k == len(items) - 1
         d.add(String(0, y + 2, name, fontName="Helvetica", fontSize=7, fillColor=INK))
         d.add(Rect(label_w, y, bar_w, 8, fillColor=PALE, strokeColor=BORDER, strokeWidth=0.3))
-        d.add(Rect(label_w, y, bar_w * val / top, 8, fillColor=ACCENT if last else MUTED, strokeColor=None))
+        d.add(Rect(label_w, y, bar_w * val / top, 8, fillColor=PRIMARY if last else ACCENT, strokeColor=None))
         d.add(String(label_w + bar_w + 4, y + 1, txt, fontName="Helvetica-Bold", fontSize=7, fillColor=NAVY))
     return d
 
 
 def _footer(canvas, doc):
     canvas.saveState()
-    w, _ = A4
-    canvas.setStrokeColor(BORDER); canvas.setLineWidth(0.45)
+    w, _ = doc.pagesize
+    canvas.setStrokeColor(BORDER); canvas.setLineWidth(0.55)
     canvas.line(18*mm, 14*mm, w-18*mm, 14*mm)
-    canvas.setFont("Helvetica", 7); canvas.setFillColor(MUTED)
-    canvas.drawString(18*mm, 9*mm, "PIPEMIND  /  EXPERIMENT REPORT")
+    canvas.setFont("Helvetica-Bold", 6.8); canvas.setFillColor(PRIMARY)
+    canvas.drawString(18*mm, 9*mm, "PIPEMIND")
+    canvas.setFont("Helvetica", 6.8); canvas.setFillColor(MUTED)
+    canvas.drawString(39*mm, 9*mm, "/  MACHINE LEARNING EXPERIMENT REPORT")
     canvas.drawRightString(w-18*mm, 9*mm, f"{doc.page}")
     canvas.restoreState()
 
@@ -208,7 +219,7 @@ def markdown_to_story(md: str, width: float, design_plan: dict | None = None) ->
             Paragraph("PIPEMIND  /  MACHINE LEARNING EXPERIMENT REPORT", ST["eyebrow"]),
             Paragraph(_inline(title), ST["cover"]),
             Paragraph("Experiment tracking, evaluation and reproducibility report", ST["subtitle"]),
-            HRFlowable(width="100%", thickness=1.2, color=ACCENT, spaceBefore=1, spaceAfter=10),
+            HRFlowable(width="100%", thickness=1.4, color=PRIMARY, spaceBefore=1, spaceAfter=10),
         ]
     cards = _kpi_cards(md, design_plan)
     if cards:
@@ -216,7 +227,7 @@ def markdown_to_story(md: str, width: float, design_plan: dict | None = None) ->
         for label, value, sub, bg in cards:
             card_cells.append(Table([
                 [Paragraph(escape(label), ParagraphStyle("cL"+str(len(card_cells)), parent=ST["small"], fontName="Helvetica-Bold"))],
-                [Paragraph(_inline(value), ParagraphStyle("cV"+str(len(card_cells)), parent=ST["body"], fontName="Helvetica-Bold", fontSize=(12 if len(value) <= 22 else 9), leading=(15 if len(value) <= 22 else 12), textColor=NAVY))],
+                [Paragraph(_inline(value), ParagraphStyle("cV"+str(len(card_cells)), parent=ST["body"], fontName="Helvetica-Bold", fontSize=(12 if len(value) <= 22 else 9), leading=(15 if len(value) <= 22 else 12), textColor=DARK_BROWN))],
                 [Paragraph(escape(sub), ST["small"])]
             ], colWidths=[width/max(1,len(cards))-5],
             style=TableStyle([("BACKGROUND",(0,0),(-1,-1),bg),("BOX",(0,0),(-1,-1),0.55,BORDER),
@@ -232,7 +243,7 @@ def markdown_to_story(md: str, width: float, design_plan: dict | None = None) ->
     if components.get("executive_summary", True) and isinstance(summary, str) and summary.strip():
         story += [Paragraph("EXECUTIVE SUMMARY", ST["eyebrow"]),
                   Table([[Paragraph(_inline(summary.strip()), ST["callout"])]], colWidths=[width],
-                        style=TableStyle([("BACKGROUND",(0,0),(-1,-1),LAVENDER),("BOX",(0,0),(-1,-1),0.5,BORDER),
+                        style=TableStyle([("BACKGROUND",(0,0),(-1,-1),SOFT_BEIGE),("BOX",(0,0),(-1,-1),0.5,BORDER),
                                           ("LEFTPADDING",(0,0),(-1,-1),9),("RIGHTPADDING",(0,0),(-1,-1),9),
                                           ("TOPPADDING",(0,0),(-1,-1),8),("BOTTOMPADDING",(0,0),(-1,-1),8)])),
                   Spacer(1, 9)]
@@ -317,4 +328,3 @@ if __name__ == "__main__":
     src=sys.argv[1]
     dst=sys.argv[2] if len(sys.argv)>2 else re.sub(r"\.md$","",src)+".pdf"
     print(md_to_pdf(Path(src).read_text(encoding="utf-8"),dst))
-

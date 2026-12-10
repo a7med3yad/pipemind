@@ -194,6 +194,63 @@ public class AnalyticsContractTests
         Assert.Equal("file.bin", S3FileStorageService.SanitizeFileName("..."));
     }
 
+    [Fact]
+    public void ApplyLiveSnapshotPreservesWorkflowArtifactsAndPreventsResumeFlicker()
+    {
+        var exp = new Experiment
+        {
+            Id = Guid.NewGuid(),
+            Name = "Iris Baseline",
+            Objective = "Classify Iris",
+            Status = Domain.Enums.ExperimentStatus.Planning,
+            ThreadId = "thr-live-1",
+            PendingKind = "Resume"
+        };
+
+        // Stale AwaitingApproval from Python before queued Resume runs must not revert Planning state.
+        var staleInterruptJson = """
+        {
+          "stage": "AwaitingApproval",
+          "raw_status": "waiting_human",
+          "current_node": "human_approval",
+          "pending_interrupt": {"kind": "assessment_approval"}
+        }
+        """;
+        ExperimentService.ApplyLiveSnapshotInMemory(exp, staleInterruptJson);
+        Assert.Equal(Domain.Enums.ExperimentStatus.Planning, exp.Status);
+        Assert.Null(exp.PendingInterruptJson);
+
+        // Once running/completed with workflow & artifacts, they are captured in LogsJson.
+        exp.PendingKind = null;
+        var completedJson = """
+        {
+          "stage": "Completed",
+          "raw_status": "completed",
+          "current_node": "registry",
+          "task_type": "classification",
+          "target_column": "Species",
+          "trace": ["load_dataset", "data_profiling", "assessment", "reporting", "registry"],
+          "workflow": {
+            "current_stage_id": "reports_artifacts",
+            "report_state": "pdf_generated",
+            "stages": [{"id": "dataset_profiling", "order": 1, "name": "Dataset Profiling", "status": "completed"}]
+          },
+          "artifacts": [
+            {"kind": "report_md", "name": "Experiment Markdown Report", "file_type": "Markdown (.md)", "status": "available"},
+            {"kind": "report_pdf", "name": "Professional PDF Report", "file_type": "PDF (.pdf)", "status": "generated"}
+          ]
+        }
+        """;
+        ExperimentService.ApplyLiveSnapshotInMemory(exp, completedJson);
+        Assert.Equal(Domain.Enums.ExperimentStatus.Completed, exp.Status);
+        Assert.Equal("registry", exp.CurrentNode);
+        Assert.Equal("classification", exp.TaskType);
+        Assert.Equal("Species", exp.TargetColumn);
+        Assert.NotNull(exp.LogsJson);
+        Assert.Contains("\"report_state\":\"pdf_generated\"", exp.LogsJson);
+        Assert.Contains("\"report_pdf\"", exp.LogsJson);
+    }
+
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public string? LastPath { get; private set; }

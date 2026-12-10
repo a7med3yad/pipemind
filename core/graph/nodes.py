@@ -7,6 +7,7 @@ top on resume, so nothing before `interrupt()` may have side effects).
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import functools
 import json
 import logging
@@ -30,6 +31,12 @@ from core.contracts.schemas import (
 )
 from core.graph.data import load_cleaned_dataframe
 from core.graph.deps import GraphDeps
+from core.graph.progress import (
+    record_human_resumed,
+    record_node_finished,
+    record_node_started,
+    record_waiting_human,
+)
 from core.contracts.workflow_error import classify_model_failures, classify_workflow_error
 from core.workflow_limits import MAX_ASSESSMENT_ROUNDS, MAX_PLAN_BUILD_ATTEMPTS, MAX_PLANNING_CLARIFICATION_ROUNDS
 from services.logging_config import log_context
@@ -60,11 +67,13 @@ def guarded(name: str, *, fatal: bool = True, retries: int = 0):
         def wrapper(self: "GraphNodes", state):
             node_started = time.perf_counter()
             attempt = 0
+            thread_id = state.get("session_id")
             with log_context(
                 experiment_id=state.get("experiment_id"),
-                thread_id=state.get("session_id"),
+                thread_id=thread_id,
                 run_id=state.get("run_id"),
             ):
+                record_node_started(output_dir=self.deps.output_dir, thread_id=thread_id, node=name, state=state)
                 with self.deps.tracer.span(name, kind="chain",
                                            input={"node": name, "state_keys": sorted(state.keys())},
                                            metadata={"node": name, "experiment_id": state.get("experiment_id"), "run_id": state.get("run_id")}) as span:
@@ -73,8 +82,17 @@ def guarded(name: str, *, fatal: bool = True, retries: int = 0):
                             out = dict(fn(self, state) or {})
                             out["trace"] = [name]
                             node_status = "error" if out.get("status") == "failed" else "success"
-                            record_node(name, node_status, time.perf_counter() - node_started, attempt)
-                            log.info("Node '%s' finished (%s, %.2fs)", name, node_status, time.perf_counter() - node_started)
+                            elapsed = time.perf_counter() - node_started
+                            record_node(name, node_status, elapsed, attempt)
+                            record_node_finished(
+                                output_dir=self.deps.output_dir,
+                                thread_id=thread_id,
+                                node=name,
+                                status=node_status,
+                                duration_s=elapsed,
+                                out=out,
+                            )
+                            log.info("Node '%s' finished (%s, %.2fs)", name, node_status, elapsed)
                             span.update(output={"output_keys": sorted(out.keys()), "status": out.get("status", "ok"),
                                                 "local_retries": attempt})
                             return out
@@ -96,16 +114,35 @@ def guarded(name: str, *, fatal: bool = True, retries: int = 0):
                                 attempt += 1
                                 continue
                             message = f"{type(exc).__name__}: {exc}"
-                            record_node(name, "error", time.perf_counter() - node_started, attempt)
+                            elapsed = time.perf_counter() - node_started
+                            record_node(name, "error", elapsed, attempt)
                             log.exception("Node '%s' failed (%s): %s", name, structured.error_code, message)
                             span.update(error=message, metadata={"local_retries": attempt,
                                                                  "error_code": structured.error_code})
                             if fatal:
-                                return {"status": "failed", "failed_node": name, "workflow_error": structured.to_dict(),
-                                        "errors": [f"[{name}] {message}"], "trace": [f"{name}:failed"]}
+                                err_out = {"status": "failed", "failed_node": name, "workflow_error": structured.to_dict(),
+                                           "errors": [f"[{name}] {message}"], "trace": [f"{name}:failed"]}
+                                record_node_finished(
+                                    output_dir=self.deps.output_dir,
+                                    thread_id=thread_id,
+                                    node=name,
+                                    status="error",
+                                    duration_s=elapsed,
+                                    out=err_out,
+                                )
+                                return err_out
                             opt = {**state.get("optimization", {}), "error": f"[{name}] {message}"}
-                            return {"optimization": opt, "errors": [f"[{name}] {message}"],
-                                    "trace": [f"{name}:failed(non-fatal)"]}
+                            non_fatal_out = {"optimization": opt, "errors": [f"[{name}] {message}"],
+                                             "trace": [f"{name}:failed(non-fatal)"]}
+                            record_node_finished(
+                                output_dir=self.deps.output_dir,
+                                thread_id=thread_id,
+                                node=name,
+                                status="success",
+                                duration_s=elapsed,
+                                out=non_fatal_out,
+                            )
+                            return non_fatal_out
         return wrapper
     return deco
 
@@ -237,12 +274,22 @@ class GraphNodes:
     def human_clarification(self, state):
         """Pure wait node (assessment clarification)."""
         questions = state["human"]["pending_questions"]
-        answers = interrupt({"kind": "clarification", "stage": "assessment", "questions": questions})
+        payload = {"kind": "clarification", "stage": "assessment", "questions": questions}
+        record_waiting_human(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="human_clarification", interrupt_payload=payload)
+        answers = interrupt(payload)
+        record_human_resumed(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="human_clarification")
         return self._record_answers(state, "assessment", questions, answers, "human_clarification")
 
     def planning_clarification(self, state):
         questions = state["human"]["pending_questions"]
-        answers = interrupt({"kind": "clarification", "stage": "planning", "questions": questions})
+        payload = {"kind": "clarification", "stage": "planning", "questions": questions}
+        record_waiting_human(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="planning_clarification", interrupt_payload=payload)
+        answers = interrupt(payload)
+        record_human_resumed(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="planning_clarification")
         return self._record_answers(state, "planning", questions, answers, "planning_clarification")
 
     def _record_answers(self, state, stage: str, questions, answers, node: str) -> dict:
@@ -258,9 +305,14 @@ class GraphNodes:
     def human_approval(self, state):
         """Objective + Task Type + Target are approved together."""
         a = state["task"]["assessment"]
-        decision = interrupt({"kind": "assessment_approval", "objective": a["objective"], "task_type": a["task_type"],
-                              "target_column": a.get("target_column"), "target_source": a.get("target_source"),
-                              "excluded_columns": a.get("excluded_columns", [])})
+        payload = {"kind": "assessment_approval", "objective": a["objective"], "task_type": a["task_type"],
+                   "target_column": a.get("target_column"), "target_source": a.get("target_source"),
+                   "excluded_columns": a.get("excluded_columns", [])}
+        record_waiting_human(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="human_approval", interrupt_payload=payload)
+        decision = interrupt(payload)
+        record_human_resumed(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="human_approval")
         decision = decision if isinstance(decision, dict) else {"approved": bool(decision)}
         approvals = [*state["human"].get("approvals", []), {"stage": "assessment", "approved": bool(decision.get("approved"))}]
         if decision.get("approved"):
@@ -371,7 +423,8 @@ class GraphNodes:
     def _run_execution(self, state, mode: str, *, revision_context: str | None = None) -> dict:
         plan = self._plan(state)
         payload = {
-            "mode": mode, "plan": plan.model_dump(mode="json"), "dataset_cleaned_path": state["dataset"]["cleaned_path"],
+            "mode": mode, "session_id": state.get("session_id"), "plan": plan.model_dump(mode="json"),
+            "dataset_cleaned_path": state["dataset"]["cleaned_path"],
             "dataset_profile": state["dataset"]["profile"], "revision_context": revision_context}
         if mode == "revision":
             # Selective retraining: the subgraph retrains only the affected models and merges the rest from the
@@ -626,8 +679,13 @@ class GraphNodes:
 
     def user_optimization_approval(self, state):
         a = state["optimization"]["assessment"]
-        decision = interrupt({"kind": "optimization_approval", "eligible_models": a["eligible_models"], "evidence": a["evidence"],
-                              "reasons": a["reasons"], "max_trainings": state["optimization"]["budget"]})
+        payload = {"kind": "optimization_approval", "eligible_models": a["eligible_models"], "evidence": a["evidence"],
+                   "reasons": a["reasons"], "max_trainings": state["optimization"]["budget"]}
+        record_waiting_human(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="user_optimization_approval", interrupt_payload=payload)
+        decision = interrupt(payload)
+        record_human_resumed(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="user_optimization_approval")
         approved = bool(decision.get("approved")) if isinstance(decision, dict) else bool(decision)
         approvals = [*state["human"].get("approvals", []), {"stage": "optimization", "approved": approved}]
         return {"optimization": _section(state, "optimization", approved=approved), "human": _section(state, "human", approvals=approvals),
@@ -666,7 +724,8 @@ class GraphNodes:
     def optimization_execution(self, state):
         opt = state["optimization"]
         out = self.exec_subgraph.invoke({
-            "mode": "optimization", "plan": state["planning"]["plan"], "dataset_cleaned_path": state["dataset"]["cleaned_path"],
+            "mode": "optimization", "session_id": state.get("session_id"), "plan": state["planning"]["plan"],
+            "dataset_cleaned_path": state["dataset"]["cleaned_path"],
             "dataset_profile": state["dataset"]["profile"], "round_id": opt["round_id"], "candidates": opt["candidates"], "budget": opt["budget"]})
         return {"optimization": _section(state, "optimization", executions=out["executions"])}
 
@@ -738,10 +797,15 @@ class GraphNodes:
         return " ".join(parts)
 
     def final_user_approval(self, state):
-        decision = interrupt({"kind": "final_approval", "final_result": state["final_result"],
-                              "critic_verdict": state["validation"]["critic"]["verdict"],
-                              "critic_warning": state["final_result"].get("critic_warning")})
+        payload = {"kind": "final_approval", "final_result": state["final_result"],
+                   "critic_verdict": state["validation"]["critic"]["verdict"],
+                   "critic_warning": state["final_result"].get("critic_warning")}
+        record_waiting_human(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="final_user_approval", interrupt_payload=payload)
+        decision = interrupt(payload)
         approved = bool(decision.get("approved")) if isinstance(decision, dict) else bool(decision)
+        record_human_resumed(output_dir=self.deps.output_dir, thread_id=state.get("session_id"),
+                             node="final_user_approval", outcome_status="running" if approved else "rejected")
         approvals = [*state["human"].get("approvals", []), {"stage": "final", "approved": approved}]
         return {"reporting": {**state.get("reporting", {}), "approved": approved}, "human": _section(state, "human", approvals=approvals),
                 "status": "running" if approved else "rejected", "trace": [f"final_user_approval:{'approved' if approved else 'declined'}"]}
@@ -758,7 +822,10 @@ class GraphNodes:
         best = next(m for m in final["models"] if m["model_id"] == final["best_model_id"])
         records = self.deps.tracking.read_run(state["run_id"]) if self.deps.tracking else []
         if self.deps.reporting is None:
-            return {"reporting": {**state["reporting"], "report": None}}
+            return {"reporting": {**state["reporting"], "report": {
+                "status": "unavailable", "markdown_exists": False, "pdf_exists": False,
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }}}
         profile = state.get("dataset", {}).get("profile", {})
         from services.registry.final_model_export import export_final_model
         final_model_export = export_final_model(
@@ -770,33 +837,46 @@ class GraphNodes:
                             "validation_score": final.get("best_metric_value"),
                             "critic_verdict": final.get("critic_verdict"),
                             "critic_warning": final.get("critic_warning")})
-        report = self.deps.reporting.run(
-            approved_model=best, tracking_records=records, registry_records=[],
-            report_context={"run_id": state["run_id"], "session_id": state.get("session_id"),
-                            "experiment_id": state["experiment_id"],
-                            "experiment_dir": str(self._exp_dir(state)),
-                            "final_model_export": final_model_export,
-                            "final_models": final.get("models", []),
-                            "metric_directions": self.metrics_catalog.get(state["task"]["task_context"]["task_type"], {}).get("directions", {}),
-                            "critic_result": state.get("validation", {}).get("critic"),
-                            "status": "completed",
-                            "objective": state["task"]["task_context"]["objective"],
-                            "task_type": state["task"]["task_context"]["task_type"],
-                            "target_column": state["task"]["task_context"]["target_column"],
-                            "dataset_hash": state["dataset"]["raw_sha256"],
-                            "dataset_path": state["dataset"].get("csv_path"),
-                            "row_count": profile.get("row_count"),
-                            "columns": profile.get("columns", []),
-                            "final_message": state.get("final_result", {}).get("decision_reason"),
-                            "final_result_source": final.get("source"),
-                            "critic_warning": final.get("critic_warning"),
-                            "validation_score": final.get("best_metric_value"),
-                            "final_result_reason": (
-                                f"Selected as the top model by {final.get('primary_metric')} "
-                                f"from {final.get('source')} results."
-                            ),
-                            "primary_metric": final.get("primary_metric"),
-                            "optimization_outcome": state.get("optimization", {}).get("outcome")})
+        try:
+            report = self.deps.reporting.run(
+                approved_model=best, tracking_records=records, registry_records=[],
+                report_context={"run_id": state["run_id"], "session_id": state.get("session_id"),
+                                "experiment_id": state["experiment_id"],
+                                "experiment_dir": str(self._exp_dir(state)),
+                                "final_model_export": final_model_export,
+                                "final_models": final.get("models", []),
+                                "metric_directions": self.metrics_catalog.get(state["task"]["task_context"]["task_type"], {}).get("directions", {}),
+                                "critic_result": state.get("validation", {}).get("critic"),
+                                "status": "completed",
+                                "objective": state["task"]["task_context"]["objective"],
+                                "task_type": state["task"]["task_context"]["task_type"],
+                                "target_column": state["task"]["task_context"]["target_column"],
+                                "dataset_hash": state["dataset"]["raw_sha256"],
+                                "dataset_path": state["dataset"].get("csv_path"),
+                                "row_count": profile.get("row_count"),
+                                "columns": profile.get("columns", []),
+                                "final_message": state.get("final_result", {}).get("decision_reason"),
+                                "final_result_source": final.get("source"),
+                                "critic_warning": final.get("critic_warning"),
+                                "validation_score": final.get("best_metric_value"),
+                                "final_result_reason": (
+                                    f"Selected as the top model by {final.get('primary_metric')} "
+                                    f"from {final.get('source')} results."
+                                ),
+                                "primary_metric": final.get("primary_metric"),
+                                "optimization_outcome": state.get("optimization", {}).get("outcome")})
+        except Exception as exc:
+            # Reporting failures must never corrupt the completed experiment or exported final model.
+            log.exception("ReportingAgent failed; preserving final evaluation and exported model.")
+            report = {
+                "status": "failed",
+                "markdown_status": "failed",
+                "markdown_exists": False,
+                "pdf_status": "failed",
+                "pdf_exists": False,
+                "error": f"{type(exc).__name__}: {exc}",
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
         return {"reporting": {**state["reporting"], "report": report}}
 
     @guarded("registry")

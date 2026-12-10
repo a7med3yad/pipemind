@@ -126,6 +126,7 @@ public interface IExperimentService
     Task<Experiment> CreateAndEnqueueAsync(Guid ownerId, Guid datasetId, string name, string objective, CancellationToken ct);
     Task<(List<Experiment> Items, int TotalCount)> ListAsync(Guid ownerId, int page, int pageSize, CancellationToken ct);
     Task<Experiment?> GetAsync(Guid ownerId, Guid experimentId, CancellationToken ct);
+    Task<Experiment?> GetLiveAsync(Guid ownerId, Guid experimentId, CancellationToken ct);
     Task<Experiment> SubmitApprovalAsync(Guid ownerId, Guid experimentId, bool approved, string? correction, List<string>? answers, CancellationToken ct);
     Task<Experiment> EnqueueResumeAsync(Guid ownerId, Guid experimentId, object? decision, bool retryFailed, CancellationToken ct);
     Task<Experiment> CancelAsync(Guid ownerId, Guid experimentId, CancellationToken ct);

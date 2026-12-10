@@ -124,6 +124,7 @@ class PipeMindState(TypedDict, total=False):
 class ExecSubState(TypedDict, total=False):
     """Execution Subgraph state (baseline / revision / optimization)."""
     mode: str
+    session_id: str | None
     plan: dict
     dataset_cleaned_path: str
     dataset_profile: dict

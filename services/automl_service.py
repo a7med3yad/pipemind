@@ -30,6 +30,11 @@ from config.settings import (
 from core.graph.deps import GraphDeps
 from core.graph.main_graph import PipeMindRun, build_main_graph
 from core.graph.nodes import retry_target
+from core.graph.progress import (
+    build_existing_artifacts,
+    build_workflow_view,
+    read_live_progress,
+)
 from services.analytics.tabular_ops import load_tabular_bytes
 from services.execution.factory import create_execution_agent, create_optimization_planner
 from services.llm.factory import create_chat_model
@@ -117,42 +122,47 @@ def _build_deps(*, experiment_id: str, run_id: str, thread_id: str) -> tuple[Gra
     return deps, tracer
 
 
-def _map_workflow_stage(state: dict[str, Any], pending: dict[str, Any] | None) -> str:
-    raw_status = str(state.get("status") or "").lower()
+def _map_workflow_stage(state: dict[str, Any], pending: dict[str, Any] | None, live: dict[str, Any] | None = None) -> str:
+    raw_status = str(state.get("status") or (live or {}).get("status") or "").lower()
     if raw_status == "completed":
         return "Completed"
     if raw_status == "rejected":
         return "Cancelled"
     if raw_status == "failed":
         return "Failed"
-    if pending is not None:
+    if pending is not None or (live or {}).get("waiting_for_input"):
         return "AwaitingApproval"
 
     trace = state.get("trace") or []
-    last = str(trace[-1]) if trace else ""
-    if last in {"load_dataset", "data_cleaning", "data_profiling", "assessment"}:
+    active = str((live or {}).get("active_node") or (trace[-1] if trace else ""))
+    if active in {"load_dataset", "data_cleaning", "data_profiling", "assessment"}:
         return "Assessing"
-    if last in {"target_profiling", "planning_phase1", "planning_phase2", "plan_builder", "plan_validation"}:
+    if active in {"target_profiling", "planning_phase1", "planning_phase2", "plan_builder", "plan_validation"}:
         return "Planning"
-    if last in {"baseline_execution", "revision_planning", "revision_execution", "optimization_planning", "candidate_generation", "optimization_execution"}:
+    if active in {"baseline_execution", "revision_planning", "revision_execution", "optimization_planning", "candidate_generation", "optimization_execution"}:
         return "Executing"
-    if last in {"rule_validation", "critic", "select_best_version", "optimization_assessment", "candidate_comparison", "final_result", "reporting", "registry"}:
+    if active in {"rule_validation", "critic", "select_best_version", "optimization_assessment", "candidate_comparison", "final_result", "reporting", "registry"}:
         return "Evaluating"
     return "Pending"
 
 
-def _serialize_snapshot(run: PipeMindRun, thread_id: str) -> dict[str, Any]:
-    state = run.state() or {}
-    pending = run.pending()
-    if not state:
+def _serialize_snapshot(run: PipeMindRun | None, thread_id: str, *, state_override: dict[str, Any] | None = None) -> dict[str, Any]:
+    state = (run.state() if run is not None else None) or state_override or {}
+    pending = run.pending() if run is not None else None
+    live = read_live_progress(settings.output_dir, thread_id)
+    if pending is None and live.get("waiting_for_input") and isinstance(live.get("pending_interrupt"), dict):
+        pending = live.get("pending_interrupt")
+    if not state and not live:
         raise FileNotFoundError(f"Experiment thread '{thread_id}' does not exist.")
 
     task_ctx = (state.get("task") or {}).get("task_context") or {}
     assessment = (state.get("task") or {}).get("assessment") or {}
     final_res = state.get("final_result")
     reporting = (state.get("reporting") or {}).get("report") or {}
-    exp_id = str(state.get("experiment_id") or "")
+    exp_id = str(state.get("experiment_id") or live.get("experiment_id") or "")
     out_dir = Path(settings.output_dir).resolve()
+    reports_dir = Path(settings.reports_dir).resolve()
+    exp_dir: Path | None = None
     manifest: dict[str, Any] | None = None
     if exp_id:
         exp_dir = ensure_within_directory(out_dir / sanitize_identifier(exp_id, "experiment_id"), out_dir)
@@ -166,16 +176,30 @@ def _serialize_snapshot(run: PipeMindRun, thread_id: str) -> dict[str, Any]:
     workflow_error = state.get("workflow_error")
     errors = state.get("errors") or []
     trace = [str(t) for t in (state.get("trace") or [])]
+    artifacts = build_existing_artifacts(
+        exp_dir=exp_dir,
+        report=reporting if isinstance(reporting, dict) else None,
+        manifest=manifest,
+        final_result=final_res if isinstance(final_res, dict) else None,
+        reports_root=reports_dir,
+        output_root=out_dir,
+    )
+    workflow = build_workflow_view(
+        state=state,
+        pending=pending,
+        live_progress=live,
+        artifacts=artifacts,
+    )
 
     return {
         "thread_id": thread_id,
         "experiment_id": exp_id,
-        "run_id": state.get("run_id"),
-        "raw_status": state.get("status"),
-        "stage": _map_workflow_stage(state, pending),
-        "current_node": trace[-1] if trace else None,
+        "run_id": state.get("run_id") or live.get("run_id"),
+        "raw_status": state.get("status") or live.get("status"),
+        "stage": _map_workflow_stage(state, pending, live),
+        "current_node": workflow.get("current_node") or (trace[-1] if trace else None),
         "failed_node": state.get("failed_node"),
-        "can_retry": retry_target(state) is not None,
+        "can_retry": retry_target(state) is not None if state else False,
         "task_type": task_ctx.get("task_type") or assessment.get("task_type"),
         "target_column": task_ctx.get("target_column") or assessment.get("target_column"),
         "objective": task_ctx.get("objective") or state.get("user_objective"),
@@ -189,6 +213,8 @@ def _serialize_snapshot(run: PipeMindRun, thread_id: str) -> dict[str, Any]:
         "final_result": final_res,
         "manifest": manifest,
         "report": reporting,
+        "artifacts": artifacts,
+        "workflow": workflow,
         "trace": trace,
         "errors": errors,
         "workflow_error": workflow_error,
@@ -299,7 +325,10 @@ def get_experiment_snapshot(thread_id: str) -> dict[str, Any]:
     safe_thread = sanitize_identifier(thread_id, "thread_id")
     out = Path(settings.output_dir)
     if not (out / "checkpoints.sqlite").is_file():
-        raise FileNotFoundError(f"Experiment thread '{safe_thread}' was not found.")
+        live = read_live_progress(out, safe_thread)
+        if not live:
+            raise FileNotFoundError(f"Experiment thread '{safe_thread}' was not found.")
+        return _serialize_snapshot(None, safe_thread)
     conn = sqlite3.connect(out / "checkpoints.sqlite", check_same_thread=False)
     try:
         run = PipeMindRun(build_main_graph(_peek_deps(out), SqliteSaver(conn)), safe_thread)
@@ -310,6 +339,7 @@ def get_experiment_snapshot(thread_id: str) -> dict[str, Any]:
 
 def get_experiment_logs(thread_id: str) -> dict[str, Any]:
     snap = get_experiment_snapshot(thread_id)
+    live = read_live_progress(settings.output_dir, snap["thread_id"])
     run_id = snap.get("run_id")
     records = []
     if run_id:
@@ -322,6 +352,9 @@ def get_experiment_logs(thread_id: str) -> dict[str, Any]:
         "experiment_id": snap["experiment_id"],
         "stage": snap["stage"],
         "current_node": snap["current_node"],
+        "workflow": snap.get("workflow"),
+        "artifacts": snap.get("artifacts", []),
+        "node_events": live.get("node_events", []),
         "trace": snap["trace"],
         "errors": snap["errors"],
         "workflow_error": snap["workflow_error"],

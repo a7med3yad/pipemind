@@ -44,7 +44,7 @@ public class ExperimentController : ControllerBase
     [ProducesResponseType(typeof(ExperimentDetailResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct)
     {
-        var exp = await _experiments.GetAsync(GetUserId(), id, ct);
+        var exp = await _experiments.GetLiveAsync(GetUserId(), id, ct);
         if (exp is null) return NotFound();
         return Ok(MapDetail(exp));
     }
@@ -53,7 +53,7 @@ public class ExperimentController : ControllerBase
     [ProducesResponseType(typeof(ExperimentStatusResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> Status(Guid id, CancellationToken ct)
     {
-        var exp = await _experiments.GetAsync(GetUserId(), id, ct);
+        var exp = await _experiments.GetLiveAsync(GetUserId(), id, ct);
         if (exp is null) return NotFound();
         return Ok(new ExperimentStatusResponse(
             exp.Id,
@@ -63,7 +63,9 @@ public class ExperimentController : ControllerBase
             ParseJsonOrNull(exp.PendingInterruptJson),
             exp.ErrorMessage,
             exp.StartedAt,
-            exp.CompletedAt));
+            exp.CompletedAt,
+            ExtractLogProperty(exp.LogsJson, "workflow"),
+            ExtractLogProperty(exp.LogsJson, "artifacts")));
     }
 
     [HttpPost("{id:guid}/approve")]
@@ -123,11 +125,38 @@ public class ExperimentController : ControllerBase
         return File(bytes, contentType, fileName);
     }
 
+    [HttpGet("{id:guid}/artifacts/{artifactKind}")]
+    public async Task<IActionResult> DownloadArtifact(Guid id, string artifactKind, CancellationToken ct)
+    {
+        var (bytes, contentType, fileName) = await _experiments.DownloadReportAsync(GetUserId(), id, artifactKind, ct);
+        return File(bytes, contentType, fileName);
+    }
+
     private Guid GetUserId() =>
         Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub")!);
 
     private static object? ParseJsonOrNull(string? json) =>
         string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<JsonElement>(json);
+
+    private static object? ExtractLogProperty(string? logsJson, string property)
+    {
+        if (string.IsNullOrWhiteSpace(logsJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(logsJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty(property, out var val) &&
+                val.ValueKind != JsonValueKind.Null)
+            {
+                return val.Clone();
+            }
+        }
+        catch
+        {
+            // Ignore malformed legacy log JSON
+        }
+        return null;
+    }
 
     private static ExperimentResponse MapSummary(Experiment e) =>
         new(e.Id, e.DatasetId, e.Name, e.Objective, e.Status.ToString(), e.ThreadId,
@@ -138,5 +167,6 @@ public class ExperimentController : ControllerBase
         new(e.Id, e.DatasetId, e.Name, e.Objective, e.Status.ToString(), e.ThreadId,
             e.PythonExperimentId, e.PythonRunId, e.CurrentNode, e.TaskType, e.TargetColumn,
             e.PrimaryMetric, ParseJsonOrNull(e.PendingInterruptJson), ParseJsonOrNull(e.ResultsJson),
-            ParseJsonOrNull(e.ReportJson), e.ErrorMessage, e.StartedAt, e.CompletedAt, e.CreatedAt, e.UpdatedAt);
+            ParseJsonOrNull(e.ReportJson), e.ErrorMessage, e.StartedAt, e.CompletedAt, e.CreatedAt, e.UpdatedAt,
+            ExtractLogProperty(e.LogsJson, "workflow"), ExtractLogProperty(e.LogsJson, "artifacts"));
 }

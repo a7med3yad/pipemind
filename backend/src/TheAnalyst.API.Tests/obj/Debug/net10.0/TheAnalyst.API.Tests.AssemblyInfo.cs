@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("TheAnalyst.API.Tests")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+330f18a2b111811be135ca4d92015581aab74a09")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+75dd1fa8c89da9167ec1ee597d5b7cef6dadccf9")]
 [assembly: System.Reflection.AssemblyProductAttribute("TheAnalyst.API.Tests")]
 [assembly: System.Reflection.AssemblyTitleAttribute("TheAnalyst.API.Tests")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

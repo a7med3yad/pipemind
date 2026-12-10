@@ -656,6 +656,163 @@ class AnomalyReport {
       );
 }
 
+class WorkflowNodeEvent {
+  WorkflowNodeEvent({
+    required this.node,
+    this.stage,
+    required this.status,
+    this.startedAt,
+    this.completedAt,
+    this.durationSeconds,
+  });
+
+  final String node;
+  final String? stage;
+  final String status;
+  final DateTime? startedAt;
+  final DateTime? completedAt;
+  final double? durationSeconds;
+
+  factory WorkflowNodeEvent.fromJson(Map<String, dynamic> j) => WorkflowNodeEvent(
+        node: j['node']?.toString() ?? '',
+        stage: j['stage']?.toString(),
+        status: j['status']?.toString() ?? 'pending',
+        startedAt: _date(j['started_at']),
+        completedAt: _date(j['completed_at']),
+        durationSeconds: _dbl(j['duration_s']),
+      );
+}
+
+class WorkflowStageInfo {
+  WorkflowStageInfo({
+    required this.id,
+    required this.order,
+    required this.name,
+    required this.agent,
+    required this.status,
+    required this.description,
+    this.startedAt,
+    this.completedAt,
+    this.durationMs,
+    this.error,
+    this.nodes = const [],
+  });
+
+  final String id;
+  final int order;
+  final String name;
+  final String agent;
+
+  /// completed | running | pending | waiting_approval | failed | cancelled
+  final String status;
+  final String description;
+  final DateTime? startedAt;
+  final DateTime? completedAt;
+  final int? durationMs;
+  final String? error;
+  final List<WorkflowNodeEvent> nodes;
+
+  factory WorkflowStageInfo.fromJson(Map<String, dynamic> j) => WorkflowStageInfo(
+        id: j['id']?.toString() ?? '',
+        order: _int(j['order']) ?? 0,
+        name: j['name']?.toString() ?? '',
+        agent: j['agent']?.toString() ?? '',
+        status: j['status']?.toString() ?? 'pending',
+        description: j['description']?.toString() ?? '',
+        startedAt: _date(j['started_at']),
+        completedAt: _date(j['completed_at']),
+        durationMs: _int(j['duration_ms']),
+        error: j['error']?.toString(),
+        nodes: (j['nodes'] as List? ?? []).map((e) => WorkflowNodeEvent.fromJson(_map(e))).toList(),
+      );
+}
+
+class ExperimentArtifactInfo {
+  ExperimentArtifactInfo({
+    required this.kind,
+    required this.name,
+    required this.fileType,
+    required this.status,
+    this.method,
+    this.createdAt,
+    this.sizeBytes,
+    this.sha256,
+    this.downloadKind,
+  });
+
+  final String kind;
+  final String name;
+  final String fileType;
+  final String status;
+  final String? method;
+  final DateTime? createdAt;
+  final int? sizeBytes;
+  final String? sha256;
+  final String? downloadKind;
+
+  factory ExperimentArtifactInfo.fromJson(Map<String, dynamic> j) => ExperimentArtifactInfo(
+        kind: j['kind']?.toString() ?? '',
+        name: j['name']?.toString() ?? '',
+        fileType: j['file_type']?.toString() ?? '',
+        status: j['status']?.toString() ?? 'available',
+        method: j['method']?.toString(),
+        createdAt: _date(j['created_at']),
+        sizeBytes: _int(j['size_bytes']),
+        sha256: j['sha256']?.toString(),
+        downloadKind: j['download_kind']?.toString(),
+      );
+}
+
+class WorkflowSnapshot {
+  WorkflowSnapshot({
+    required this.stages,
+    this.currentStageId,
+    this.currentStageName,
+    this.currentNode,
+    this.currentAgent,
+    this.activityMessage,
+    this.waitingForInput = false,
+    this.userActionRequired,
+    this.criticVerdict,
+    this.experimentProgress = const {},
+    this.reportState = 'none',
+    this.artifacts = const [],
+  });
+
+  final List<WorkflowStageInfo> stages;
+  final String? currentStageId;
+  final String? currentStageName;
+  final String? currentNode;
+  final String? currentAgent;
+  final String? activityMessage;
+  final bool waitingForInput;
+  final String? userActionRequired;
+  final String? criticVerdict;
+  final Map<String, dynamic> experimentProgress;
+
+  /// none | in_progress | pdf_generated | markdown_only | pdf_failed | failed
+  final String reportState;
+  final List<ExperimentArtifactInfo> artifacts;
+
+  factory WorkflowSnapshot.fromJson(Map<String, dynamic> j, {List<ExperimentArtifactInfo>? fallbackArtifacts}) =>
+      WorkflowSnapshot(
+        stages: (j['stages'] as List? ?? []).map((e) => WorkflowStageInfo.fromJson(_map(e))).toList(),
+        currentStageId: j['current_stage_id']?.toString(),
+        currentStageName: j['current_stage_name']?.toString(),
+        currentNode: j['current_node']?.toString(),
+        currentAgent: j['current_agent']?.toString(),
+        activityMessage: j['activity_message']?.toString(),
+        waitingForInput: j['waiting_for_input'] == true,
+        userActionRequired: j['user_action_required']?.toString(),
+        criticVerdict: j['critic_verdict']?.toString(),
+        experimentProgress: _map(j['experiment_progress']),
+        reportState: j['report_state']?.toString() ?? 'none',
+        artifacts: (j['artifacts'] is List)
+            ? (j['artifacts'] as List).map((e) => ExperimentArtifactInfo.fromJson(_map(e))).toList()
+            : (fallbackArtifacts ?? const []),
+      );
+}
+
 class MlExperiment {
   MlExperiment({
     required this.id,
@@ -673,6 +830,8 @@ class MlExperiment {
     this.pendingInterrupt,
     this.results,
     this.report,
+    this.workflow,
+    this.artifacts = const [],
     this.errorMessage,
     this.startedAt,
     this.completedAt,
@@ -695,6 +854,8 @@ class MlExperiment {
   final Map<String, dynamic>? pendingInterrupt;
   final Map<String, dynamic>? results;
   final Map<String, dynamic>? report;
+  final WorkflowSnapshot? workflow;
+  final List<ExperimentArtifactInfo> artifacts;
   final String? errorMessage;
   final DateTime? startedAt;
   final DateTime? completedAt;
@@ -705,28 +866,37 @@ class MlExperiment {
   bool get isWaitingApproval => status == 'AwaitingApproval' && pendingInterrupt != null;
   bool get isActive => !isTerminal && status != 'AwaitingApproval';
 
-  factory MlExperiment.fromJson(Map<String, dynamic> j) => MlExperiment(
-        id: j['id'].toString(),
-        datasetId: j['datasetId'].toString(),
-        name: j['name']?.toString() ?? 'Experiment',
-        objective: j['objective']?.toString() ?? '',
-        status: j['status']?.toString() ?? 'Pending',
-        threadId: j['threadId']?.toString() ?? '',
-        pythonExperimentId: j['pythonExperimentId']?.toString(),
-        pythonRunId: j['pythonRunId']?.toString(),
-        currentNode: j['currentNode']?.toString(),
-        taskType: j['taskType']?.toString(),
-        targetColumn: j['targetColumn']?.toString(),
-        primaryMetric: j['primaryMetric']?.toString(),
-        pendingInterrupt: j['pendingInterrupt'] is Map ? _map(j['pendingInterrupt']) : null,
-        results: j['results'] is Map ? _map(j['results']) : null,
-        report: j['report'] is Map ? _map(j['report']) : null,
-        errorMessage: j['errorMessage']?.toString(),
-        startedAt: _date(j['startedAt']),
-        completedAt: _date(j['completedAt']),
-        createdAt: _date(j['createdAt']),
-        updatedAt: _date(j['updatedAt']),
-      );
+  factory MlExperiment.fromJson(Map<String, dynamic> j) {
+    final parsedArtifacts = (j['artifacts'] as List? ?? [])
+        .map((e) => ExperimentArtifactInfo.fromJson(_map(e)))
+        .toList();
+    return MlExperiment(
+      id: j['id'].toString(),
+      datasetId: j['datasetId'].toString(),
+      name: j['name']?.toString() ?? 'Experiment',
+      objective: j['objective']?.toString() ?? '',
+      status: j['status']?.toString() ?? 'Pending',
+      threadId: j['threadId']?.toString() ?? '',
+      pythonExperimentId: j['pythonExperimentId']?.toString(),
+      pythonRunId: j['pythonRunId']?.toString(),
+      currentNode: j['currentNode']?.toString(),
+      taskType: j['taskType']?.toString(),
+      targetColumn: j['targetColumn']?.toString(),
+      primaryMetric: j['primaryMetric']?.toString(),
+      pendingInterrupt: j['pendingInterrupt'] is Map ? _map(j['pendingInterrupt']) : null,
+      results: j['results'] is Map ? _map(j['results']) : null,
+      report: j['report'] is Map ? _map(j['report']) : null,
+      workflow: j['workflow'] is Map
+          ? WorkflowSnapshot.fromJson(_map(j['workflow']), fallbackArtifacts: parsedArtifacts)
+          : null,
+      artifacts: parsedArtifacts,
+      errorMessage: j['errorMessage']?.toString(),
+      startedAt: _date(j['startedAt']),
+      completedAt: _date(j['completedAt']),
+      createdAt: _date(j['createdAt']),
+      updatedAt: _date(j['updatedAt']),
+    );
+  }
 }
 
 class MlExperimentStatus {
@@ -737,6 +907,8 @@ class MlExperimentStatus {
     this.currentNode,
     this.pendingInterrupt,
     this.errorMessage,
+    this.workflow,
+    this.artifacts = const [],
   });
 
   final String id;
@@ -745,15 +917,26 @@ class MlExperimentStatus {
   final String? currentNode;
   final Map<String, dynamic>? pendingInterrupt;
   final String? errorMessage;
+  final WorkflowSnapshot? workflow;
+  final List<ExperimentArtifactInfo> artifacts;
 
-  factory MlExperimentStatus.fromJson(Map<String, dynamic> j) => MlExperimentStatus(
-        id: j['id'].toString(),
-        status: j['status']?.toString() ?? 'Pending',
-        threadId: j['threadId']?.toString() ?? '',
-        currentNode: j['currentNode']?.toString(),
-        pendingInterrupt: j['pendingInterrupt'] is Map ? _map(j['pendingInterrupt']) : null,
-        errorMessage: j['errorMessage']?.toString(),
-      );
+  factory MlExperimentStatus.fromJson(Map<String, dynamic> j) {
+    final parsedArtifacts = (j['artifacts'] as List? ?? [])
+        .map((e) => ExperimentArtifactInfo.fromJson(_map(e)))
+        .toList();
+    return MlExperimentStatus(
+      id: j['id'].toString(),
+      status: j['status']?.toString() ?? 'Pending',
+      threadId: j['threadId']?.toString() ?? '',
+      currentNode: j['currentNode']?.toString(),
+      pendingInterrupt: j['pendingInterrupt'] is Map ? _map(j['pendingInterrupt']) : null,
+      errorMessage: j['errorMessage']?.toString(),
+      workflow: j['workflow'] is Map
+          ? WorkflowSnapshot.fromJson(_map(j['workflow']), fallbackArtifacts: parsedArtifacts)
+          : null,
+      artifacts: parsedArtifacts,
+    );
+  }
 }
 
 class MlModel {

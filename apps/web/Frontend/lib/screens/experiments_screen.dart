@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -8,7 +9,9 @@ import '../core/app_state.dart';
 import '../core/format.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
+import '../widgets/automl_workflow_panel.dart';
 import '../widgets/common.dart';
+import '../widgets/markdown_renderer.dart';
 import '../widgets/mobile.dart';
 import '../widgets/shell.dart';
 
@@ -129,7 +132,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     _poll?.cancel();
     final sel = _selected;
     if (sel != null && sel.isActive) {
-      _poll = Timer(const Duration(seconds: 4), () {
+      _poll = Timer(const Duration(seconds: 3), () {
         if (mounted) _select(sel.id, silent: true);
       });
     }
@@ -232,17 +235,61 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     }
   }
 
-  Future<void> _downloadReport(MlExperiment exp, {required bool pdf}) async {
+  Future<void> _downloadArtifact(MlExperiment exp, String kind, String fallbackName) async {
     final s = context.read<AppState>();
     setState(() => _downloading = true);
     try {
-      final base = exp.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
-      final file = pdf
-          ? await s.api.downloadExperimentReportPdf(exp.id, '${base}_report.pdf')
-          : await s.api.downloadExperimentReportMd(exp.id, '${base}_report.md');
+      final file = kind == 'report_pdf'
+          ? await s.api.downloadExperimentReportPdf(exp.id, fallbackName)
+          : (kind == 'report_md'
+              ? await s.api.downloadExperimentReportMd(exp.id, fallbackName)
+              : await s.api.downloadExperimentArtifact(exp.id, kind, fallbackName));
       if (mounted) {
-        await saveBytes(context, file.bytes, file.fileName, extensions: [pdf ? 'pdf' : 'md']);
+        final ext = fallbackName.contains('.') ? fallbackName.split('.').last : 'bin';
+        await saveBytes(context, file.bytes, file.fileName, extensions: [ext]);
       }
+    } on ApiException catch (e) {
+      if (mounted) toast(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
+  }
+
+  Future<void> _viewMarkdownReport(MlExperiment exp) async {
+    final s = context.read<AppState>();
+    final base = exp.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
+    setState(() => _downloading = true);
+    try {
+      final file = await s.api.downloadExperimentReportMd(exp.id, '${base}_report.md');
+      final md = utf8.decode(file.bytes, allowMalformed: true);
+      if (!mounted) return;
+      final z = context.z;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              Expanded(child: Text('${exp.name} — Experiment Report', style: heading(18, color: z.text))),
+              IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close_rounded)),
+            ],
+          ),
+          content: SizedBox(
+            width: 820,
+            height: 540,
+            child: SingleChildScrollView(child: MarkdownRenderer(md)),
+          ),
+          actions: [
+            ZButton(
+              label: 'Download .md',
+              icon: Icons.download_rounded,
+              style: ZButtonStyle.outline,
+              height: 36,
+              onPressed: () => saveBytes(ctx, file.bytes, file.fileName, extensions: const ['md']),
+            ),
+            ZButton(label: 'Close', height: 36, onPressed: () => Navigator.pop(ctx)),
+          ],
+        ),
+      );
     } on ApiException catch (e) {
       if (mounted) toast(context, e.message, error: true);
     } finally {
@@ -427,40 +474,12 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
   }
 
   Widget _detailCard(BuildContext context, MlExperiment exp, ZColors z) {
-    final trace = (_logs?['trace'] as List? ?? []).map((e) => e.toString()).toList();
-    return ZCard(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SectionHeader(
-          exp.name,
-          subtitle: 'Thread: ${exp.threadId} · ${exp.objective}',
-          trailing: Wrap(spacing: 8, runSpacing: 8, children: [
-            Pill(exp.status, tone: _statusTone(exp.status)),
-            if (exp.status == 'Completed') ...[
-              ZButton(
-                label: 'Report (.md)',
-                icon: Icons.description_outlined,
-                style: ZButtonStyle.outline,
-                height: 34,
-                loading: _downloading,
-                onPressed: _downloading ? null : () => _downloadReport(exp, pdf: false),
-              ),
-              ZButton(
-                label: 'Report (PDF)',
-                icon: Icons.picture_as_pdf_outlined,
-                style: ZButtonStyle.secondary,
-                height: 34,
-                loading: _downloading,
-                onPressed: _downloading ? null : () => _downloadReport(exp, pdf: true),
-              ),
-            ],
-            if (!exp.isTerminal)
-              ZButton(label: 'Cancel', style: ZButtonStyle.danger, height: 34, loading: _acting, onPressed: _acting ? null : _cancel),
-            if (exp.status == 'Failed')
-              ZButton(label: 'Retry failed stage', style: ZButtonStyle.outline, height: 34, loading: _acting, onPressed: _acting ? null : _resumeFailed),
-          ]),
-        ),
-        const SizedBox(height: 14),
-        _stageStepper(context, exp, trace),
+    final workflow = resolveWorkflowSnapshot(exp, _logs);
+    final sidebar = WorkflowProgressSidebar(workflow: workflow, experimentStatus: exp.status);
+    final mainPanel = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LiveExecutionActivityCard(experiment: exp, workflow: workflow),
         if (exp.errorMessage != null) ...[
           const SizedBox(height: 14),
           ErrorBanner(exp.errorMessage!),
@@ -473,52 +492,61 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
           const SizedBox(height: 16),
           _resultsPanel(context, exp.results!),
         ],
-        if (_logs != null) ...[
-          const SizedBox(height: 16),
-          _logsPanel(context, _logs!),
-        ],
+        const SizedBox(height: 16),
+        ReportsAndArtifactsSection(
+          experiment: exp,
+          workflow: workflow,
+          downloading: _downloading,
+          onDownloadKind: (kind, fallbackName) => _downloadArtifact(exp, kind, fallbackName),
+          onViewMarkdown: () => _viewMarkdownReport(exp),
+        ),
+        const SizedBox(height: 16),
+        TechnicalDetailsSection(
+          experiment: exp,
+          workflow: workflow,
+          logs: _logs,
+        ),
+      ],
+    );
+
+    return ZCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SectionHeader(
+          exp.name,
+          subtitle: 'Thread: ${exp.threadId} · ${exp.objective}',
+          trailing: Wrap(spacing: 8, runSpacing: 8, children: [
+            Pill(exp.status, tone: _statusTone(exp.status)),
+            if (!exp.isTerminal)
+              ZButton(label: 'Cancel', style: ZButtonStyle.danger, height: 34, loading: _acting, onPressed: _acting ? null : _cancel),
+            if (exp.status == 'Failed')
+              ZButton(label: 'Retry failed stage', style: ZButtonStyle.outline, height: 34, loading: _acting, onPressed: _acting ? null : _resumeFailed),
+          ]),
+        ),
+        const SizedBox(height: 16),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth < 920) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  sidebar,
+                  const SizedBox(height: 16),
+                  mainPanel,
+                ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(width: 320, child: sidebar),
+                const SizedBox(width: 18),
+                Expanded(child: mainPanel),
+              ],
+            );
+          },
+        ),
       ]),
     );
-  }
-
-  Widget _stageStepper(BuildContext context, MlExperiment exp, List<String> trace) {
-    final z = context.z;
-    const stages = [
-      ('assess', 'Assess'),
-      ('plan', 'Plan'),
-      ('train', 'Train'),
-      ('evaluate', 'Evaluate'),
-      ('critic', 'Critic'),
-      ('export', 'Export'),
-    ];
-    final joinedTrace = trace.join(',').toLowerCase();
-    final cur = (exp.currentNode ?? '').toLowerCase();
-    return Wrap(spacing: 8, runSpacing: 8, children: [
-      for (final st in stages)
-        Builder(builder: (_) {
-          final done = exp.status == 'Completed' || joinedTrace.contains(st.$1);
-          final active = !exp.isTerminal && cur.contains(st.$1);
-          final bg = done ? z.successBg : (active ? z.brandSoft : z.surface2);
-          final fg = done ? z.successFg : (active ? z.brand : z.textMuted);
-          return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(ZRadii.full),
-              border: Border.all(color: active ? z.brand : z.border),
-            ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(
-                done ? Icons.check_circle_rounded : (active ? Icons.sync_rounded : Icons.radio_button_unchecked_rounded),
-                size: 14,
-                color: fg,
-              ),
-              const SizedBox(width: 6),
-              Text(st.$2, style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w600)),
-            ]),
-          );
-        }),
-    ]);
   }
 
   Widget _approvalPanel(BuildContext context, Map<String, dynamic> interrupt) {
@@ -662,23 +690,6 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
                 const Pill('Candidate', tone: Tone.neutral),
             ],
         ],
-      ),
-    ]);
-  }
-
-  Widget _logsPanel(BuildContext context, Map<String, dynamic> logs) {
-    final z = context.z;
-    final trace = (logs['trace'] as List? ?? []).map((e) => e.toString()).toList();
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const SectionHeader('Execution trace', size: 15),
-      const SizedBox(height: 6),
-      Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(color: z.surface2, borderRadius: BorderRadius.circular(ZRadii.md), border: Border.all(color: z.border)),
-        child: SelectableText(
-          trace.isEmpty ? 'No stages recorded yet.' : trace.join(' → '),
-          style: TextStyle(color: z.textSecondary, fontSize: 12.5, fontFamily: 'monospace'),
-        ),
       ),
     ]);
   }

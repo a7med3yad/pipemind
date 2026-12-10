@@ -21,16 +21,18 @@ The same layout must not be forced onto every report. Adapt component selection,
 
 ## Visual identity
 Use a restrained premium technical-report design:
-- Primary navy: `#172554`
-- Accent purple: `#534AB7`
-- Soft lavender: `#EEEDFE`
-- Pale neutral: `#F8FAFC`
-- Body text: `#1F2937`
-- Muted text: `#64748B`
-- Success: `#15803D` with pale green background
-- Warning: `#B45309` with pale amber background
-- Error: `#B91C1C` with pale red background
-- White page background, generous whitespace, consistent margins, subtle borders.
+- Dark brown: `#482B19` for major headings and table headers.
+- Primary brown: `#684126` for key accents and highlighted metrics.
+- Accent brown: `#8B6245` for secondary headings and chart elements.
+- Soft beige: `#F1E8E0` for KPI and summary panels.
+- Cream: `#FAF7F4` for alternating table rows and pale surfaces.
+- Page background: `#FCFAF8`; body text: `#34271F`; muted text: `#85776D`.
+- Borders: `#E9DED5`.
+- Success: muted green `#477454` with `#EAF1E9` background.
+- Warning: warm ochre `#A66A2C` with `#F6EEDF` background.
+- Error: muted red `#A94438` with `#F7E9E6` background.
+- White/cream page background, generous whitespace, consistent margins, subtle borders.
+- Do not introduce navy, purple, or bright saturated colors; keep the full PDF aligned with PipeMind's brown-and-beige identity.
 - A4 portrait by default. Use landscape only when a table genuinely cannot remain readable in portrait.
 
 ## Adaptive planning responsibilities
@@ -42,7 +44,7 @@ Provide a concise `design_rationale` explaining why the selected components fit 
 
 ## Tables
 - Convert Markdown tables into real ReportLab tables; never print Markdown separator rows (`|---|`) as data.
-- Use dark navy header rows with white bold text, subtle grid/borders, alternating pale row backgrounds, top vertical alignment, and comfortable cell padding.
+- Use dark brown header rows with white bold text, subtle grid/borders, alternating pale row backgrounds, top vertical alignment, and comfortable cell padding.
 - Repeat header rows across pages (`repeatRows=1`).
 - Compute column widths from content and available page width. Do not allow numeric values or short identifiers to split mid-token.
 - Wrap long model names, paths, and explanatory text safely.

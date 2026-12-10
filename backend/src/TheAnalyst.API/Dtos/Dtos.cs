@@ -336,7 +336,9 @@ public record ExperimentDetailResponse(
     DateTime? StartedAt,
     DateTime? CompletedAt,
     DateTime CreatedAt,
-    DateTime? UpdatedAt
+    DateTime? UpdatedAt,
+    object? Workflow = null,
+    object? Artifacts = null
 );
 
 public record ExperimentStatusResponse(
@@ -347,7 +349,9 @@ public record ExperimentStatusResponse(
     object? PendingInterrupt,
     string? ErrorMessage,
     DateTime? StartedAt,
-    DateTime? CompletedAt
+    DateTime? CompletedAt,
+    object? Workflow = null,
+    object? Artifacts = null
 );
 
 // ──────────── ML Model DTOs ────────────

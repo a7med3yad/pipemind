@@ -626,6 +626,10 @@ class ZAnalystApi {
   Future<DownloadedFile> downloadExperimentReportPdf(String id, String fallbackName) =>
       _download('/api/v1/experiments/$id/report/pdf', fallbackName);
 
+  /// GET /api/v1/experiments/{id}/artifacts/{artifactKind}
+  Future<DownloadedFile> downloadExperimentArtifact(String id, String artifactKind, String fallbackName) =>
+      _download('/api/v1/experiments/$id/artifacts/$artifactKind', fallbackName);
+
   // ───────────────────────── ML Models ─────────────────────────
 
   /// GET /api/v1/models
