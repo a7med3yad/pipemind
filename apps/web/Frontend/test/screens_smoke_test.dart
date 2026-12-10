@@ -9,6 +9,7 @@ import 'package:project_de_finale_desktop_app/core/app_state.dart';
 import 'package:project_de_finale_desktop_app/core/modules.dart';
 import 'package:project_de_finale_desktop_app/core/theme.dart';
 import 'package:project_de_finale_desktop_app/main.dart';
+import 'package:project_de_finale_desktop_app/screens/copilot_screen.dart';
 
 /// Renders every screen at the design's 1440×900 size. Network calls fail in
 /// tests, so this checks layout and error states, not live data.
@@ -41,9 +42,21 @@ void main() {
     expect(find.text('Create your account'), findsOneWidget);
   });
 
+  testWidgets('chat renders code and tables from Markdown', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: RichAnswer(
+      '```python\nprint(1)\n```\n| Metric | Score |\n| --- | ---: |\n| F1 | 0.9 |',
+    ))));
+    expect(find.text('print(1)'), findsOneWidget);
+    expect(find.byType(DataTable), findsOneWidget);
+    expect(find.text('0.9'), findsOneWidget);
+  });
+
   testWidgets('every signed-in screen renders without layout errors', (tester) async {
     final s = await pumpApp(tester);
-    expect(find.textContaining('Choose an analytics module'), findsOneWidget);
+    expect(find.text('Welcome back'), findsOneWidget);
+    final autoMl = find.text('AutoML').first;
+    final trainedModels = find.text('Trained Models').first;
+    expect(tester.getTopLeft(autoMl).dy, lessThan(tester.getTopLeft(trainedModels).dy));
     for (final route in AppRoute.values) {
       s.go(route, module: AnalyticsModule.sales);
       await tester.pump(const Duration(milliseconds: 400));

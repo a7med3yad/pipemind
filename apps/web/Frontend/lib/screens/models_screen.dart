@@ -23,6 +23,8 @@ class ModelsScreen extends StatefulWidget {
 class _ModelsScreenState extends State<ModelsScreen> {
   List<MlModel> _models = [];
   MlModel? _selected;
+  String? _datasetId;
+  int _selectionRequest = 0;
   Map<String, dynamic>? _versions;
   bool _loading = true;
   bool _downloading = false;
@@ -31,7 +33,9 @@ class _ModelsScreenState extends State<ModelsScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
   }
 
   Future<void> _load() async {
@@ -42,9 +46,10 @@ class _ModelsScreenState extends State<ModelsScreen> {
     });
     try {
       final paged = await s.api.listModels(page: 1, pageSize: 50);
+      if (!mounted) return;
       _models = paged.items;
       if (_models.isNotEmpty) {
-        final pick = _models.where((m) => m.id == _selected?.id).firstOrNull ??
+        final pick = _models.where((m) => m.id == (_selected?.id ?? s.selectedModelId)).firstOrNull ??
             _models.where((m) => m.isSelected).firstOrNull ??
             _models.first;
         await _select(pick.id, silent: true);
@@ -61,6 +66,7 @@ class _ModelsScreenState extends State<ModelsScreen> {
 
   Future<void> _select(String id, {bool silent = false}) async {
     final s = context.read<AppState>();
+    final request = ++_selectionRequest;
     try {
       final detail = await s.api.getModel(id);
       Map<String, dynamic>? versions;
@@ -69,11 +75,20 @@ class _ModelsScreenState extends State<ModelsScreen> {
       } on ApiException {
         versions = null;
       }
-      if (!mounted) return;
+      if (!mounted || request != _selectionRequest) return;
       setState(() {
         _selected = detail;
         _versions = versions;
+        _datasetId = null;
       });
+      try {
+        final experiment = await s.api.getExperiment(detail.experimentId);
+        if (mounted && request == _selectionRequest) {
+          setState(() => _datasetId = experiment.datasetId);
+        }
+      } on ApiException {
+        // Run metadata can be unavailable independently of the model artifact.
+      }
     } on ApiException catch (e) {
       if (!silent && mounted) toast(context, e.message, error: true);
     }
@@ -121,7 +136,7 @@ class _ModelsScreenState extends State<ModelsScreen> {
                   style: TextStyle(color: z.textMuted, fontSize: 14),
                 ),
               ),
-              ZButton(label: 'Go to Experiments', onPressed: () => s.go(AppRoute.experiments)),
+              ZButton(label: 'Start AutoML', onPressed: () => s.openExperiments()),
             ]),
           )
         else ...[
@@ -191,6 +206,8 @@ class _ModelsScreenState extends State<ModelsScreen> {
 
   Widget _detailCard(BuildContext context, MlModel m) {
     final z = context.z;
+    final s = context.watch<AppState>();
+    final dataset = s.datasets.where((d) => d.id == _datasetId).firstOrNull;
     final candidates = (_versions?['models'] as List? ?? []).whereType<Map>().toList();
     return ZCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -208,6 +225,9 @@ class _ModelsScreenState extends State<ModelsScreen> {
         ),
         const SizedBox(height: 12),
         Wrap(spacing: 12, runSpacing: 10, children: [
+          if (dataset != null) Tag('Dataset: ${dataset.name}'),
+          if (m.createdAt != null) Tag('Created ${fmtDate(m.createdAt)}'),
+          ZLink('Training run', onTap: () => context.read<AppState>().openExperiments(experimentId: m.experimentId)),
           Pill('Primary metric: ${m.primaryMetric ?? 'N/A'}', tone: Tone.brand),
           if (m.validationScore != null) Pill('Validation: ${m.validationScore!.toStringAsFixed(4)}', tone: Tone.success),
           if (m.testScore != null) Pill('Held-out Test: ${m.testScore!.toStringAsFixed(4)}', tone: Tone.success),

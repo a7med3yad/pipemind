@@ -40,13 +40,13 @@ void main() {
       }
 
       await settle();
-      expect(find.text('Start a new analysis'), findsOneWidget);
-      expect(find.text('Dashboards'), findsWidgets); // bottom tab bar
+      expect(find.text('Welcome back'), findsOneWidget);
+      expect(find.text('Datasets'), findsWidgets); // bottom tab bar
 
       await tester.runAsync(() => s.openDataset(fb.dsId));
       s.go(AppRoute.upload);
       await settle();
-      expect(find.text('Step 1 of 4 · Choose module & file'), findsOneWidget);
+      expect(find.text('Upload dataset'), findsOneWidget);
 
       s.go(AppRoute.profile);
       await settle();

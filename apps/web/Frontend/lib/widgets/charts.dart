@@ -182,7 +182,7 @@ class DonutChart extends StatelessWidget {
   final String centerTop;
   final String centerBottom;
 
-  static const palette = [Color(0xFFE03A3A), Color(0xFF3B7BE8), Color(0xFFC2820E), Color(0xFF4FA88A), Color(0xFF8A8A94)];
+  static const palette = [Color(0xFFC9A227), Color(0xFF7989AE), Color(0xFFBC9D66), Color(0xFF9C8BB0), Color(0xFF6F7892)];
 
   @override
   Widget build(BuildContext context) {

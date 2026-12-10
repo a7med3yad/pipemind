@@ -567,3 +567,21 @@ Future<String?> saveBytes(BuildContext context, Uint8List bytes, String fileName
 /// "Feature not available from the server" hint used for design items the
 /// backend doesn't support yet.
 const notInBackend = 'Not available yet — the PipeMind API has no endpoint for this.';
+
+class PipeMindBrand extends StatelessWidget {
+  const PipeMindBrand({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final z = context.z;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.hub_outlined, color: z.link, size: 27),
+        const SizedBox(width: 10),
+        Text('PipeMind', style: heading(25, color: z.text)),
+      ]),
+    );
+  }
+}

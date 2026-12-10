@@ -11,7 +11,7 @@ import '../platform/navigation.dart';
 import 'dashboard_engine.dart';
 import 'modules.dart';
 
-enum AppRoute { home, upload, profile, mapping, dashboard, experiments, models, copilot, reports, settings }
+enum AppRoute { home, datasets, automl, upload, profile, mapping, dashboard, experiments, models, copilot, reports, settings }
 
 /// On Windows the app talks to the hosted API. In the browser it talks to the
 /// address it was served from: the API only accepts browser calls from its own
@@ -148,11 +148,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  String? selectedModelId;
+
+  void openModel(String modelId) {
+    selectedModelId = modelId;
+    go(AppRoute.models);
+  }
+
   String? selectedExperimentId;
+  String? experimentDatasetId;
   void openExperiments({String? datasetId, String? experimentId}) {
-    if (datasetId != null) currentDatasetId = datasetId;
+    experimentDatasetId = datasetId;
     selectedExperimentId = experimentId;
-    go(AppRoute.experiments);
+    go(AppRoute.automl);
   }
 
   Future<void> _refreshUser(String token) async {
@@ -239,7 +247,9 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  AnalyticsModule moduleOf(Dataset d) => moduleFromDescription(d.description) ?? _moduleOverride(d.id) ?? AnalyticsModule.sales;
+  AnalyticsModule? savedModuleOf(Dataset d) => moduleFromDescription(d.description) ?? _moduleOverride(d.id);
+
+  AnalyticsModule moduleOf(Dataset d) => savedModuleOf(d) ?? AnalyticsModule.sales;
 
   AnalyticsModule? _moduleOverride(String datasetId) => moduleFromTag(_prefs.getString('module:$datasetId'));
 

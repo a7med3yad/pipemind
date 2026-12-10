@@ -175,7 +175,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ]),
       ),
       const SizedBox(height: 20),
-      group('Insights', [
+      group('Workspace', [
+        MobileListRow(
+          leading: Icon(Icons.home_outlined, color: z.textSecondary),
+          title: 'Overview',
+          chevron: true,
+          onTap: () => s.go(AppRoute.home),
+        ),
+        MobileListRow(
+          leading: Icon(Icons.history_rounded, color: z.textSecondary),
+          title: 'Experiments',
+          chevron: true,
+          onTap: () => s.go(AppRoute.experiments),
+        ),
         MobileListRow(
           divider: false,
           leading: Icon(Icons.description_outlined, color: z.textSecondary),
@@ -190,7 +202,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           title: 'Datasets',
           subtitle: '${s.datasets.length} uploaded · kept until you delete them',
           chevron: true,
-          onTap: () => s.go(AppRoute.home),
+          onTap: () => s.go(AppRoute.datasets),
         ),
         MobileListRow(
           divider: false,
@@ -204,7 +216,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       const SizedBox(height: 20),
       group('AI Copilot & privacy', [
         toggle('Share calculated KPIs', 'Needed for grounded explanations', s.pref('shareKpis', true), (v) => s.setPref('shareKpis', v)),
-        toggle('Allow raw rows in context', 'Off. Personal HR data is always excluded.', false, null),
+        toggle('Allow raw rows in context', 'Off. Chat context uses dataset metadata and aggregate results.', false, null),
         toggle('Mark general explanations', 'Separates figures from general advice', s.pref('markGeneral', true), (v) => s.setPref('markGeneral', v)),
       ]),
       const SizedBox(height: 20),

@@ -169,7 +169,7 @@ class MobileProgress extends StatelessWidget {
   }
 }
 
-/// Bottom tab bar: Home, Dashboards, + (new analysis), Copilot, More.
+/// Bottom navigation for the workspace.
 class MobileTabBar extends StatelessWidget {
   const MobileTabBar({super.key});
 
@@ -201,32 +201,13 @@ class MobileTabBar extends StatelessWidget {
         );
     final r = s.route;
     return Container(
-      decoration: BoxDecoration(color: z.sidebar, border: Border(top: BorderSide(color: z.sidebarBorder))),
+      decoration: BoxDecoration(color: z.bg, border: Border(top: BorderSide(color: z.sidebarBorder))),
       padding: EdgeInsets.only(bottom: 8 + MediaQuery.paddingOf(context).bottom),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        item(Icons.home_outlined, 'Home', AppRoute.home, r == AppRoute.home),
-        item(Icons.grid_view_rounded, 'Dashboards', AppRoute.dashboard, r == AppRoute.dashboard),
-        Expanded(
-          child: Center(
-            child: Transform.translate(
-              offset: const Offset(0, -16),
-              child: Semantics(
-                button: true,
-                label: 'New analysis',
-                child: Material(
-                  color: z.brand,
-                  shape: CircleBorder(side: BorderSide(color: z.sidebar, width: 5)),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: () => s.go(AppRoute.upload),
-                    child: SizedBox(width: 62, height: 62, child: Icon(Icons.add_rounded, size: 28, color: z.onBrand)),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        item(Icons.auto_awesome_outlined, 'Copilot', AppRoute.copilot, r == AppRoute.copilot),
+        item(Icons.science_outlined, 'AutoML', AppRoute.automl, r == AppRoute.automl),
+        item(Icons.model_training_outlined, 'Models', AppRoute.models, r == AppRoute.models),
+        item(Icons.forum_outlined, 'Chat', AppRoute.copilot, r == AppRoute.copilot),
+        item(Icons.storage_outlined, 'Datasets', AppRoute.datasets, r == AppRoute.datasets || r == AppRoute.profile || r == AppRoute.upload),
         item(Icons.menu_rounded, 'More', AppRoute.settings, r == AppRoute.settings || r == AppRoute.reports),
       ]),
     );

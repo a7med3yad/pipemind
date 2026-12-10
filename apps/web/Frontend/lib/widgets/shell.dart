@@ -92,12 +92,8 @@ class Sidebar extends StatelessWidget {
     final z = context.z;
     final user = s.user;
 
-    Widget section(String label) => Padding(
-          padding: const EdgeInsets.fromLTRB(12, 18, 12, 6),
-          child: Text(label, style: TextStyle(color: z.textFaint, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.9)),
-        );
-
-    bool isActive(AppRoute r, [AnalyticsModule? m]) => s.route == r && (m == null || s.module == m);
+    Widget nav(IconData icon, String label, AppRoute route, {bool related = false}) =>
+        _NavItem(icon: icon, label: label, active: s.route == route || related, onTap: () => s.go(route));
 
     return Container(
       width: 248,
@@ -113,38 +109,26 @@ class Sidebar extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(6, 4, 6, 16),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Image.asset('assets/images/logo_light.png', height: 42, fit: BoxFit.contain, filterQuality: FilterQuality.medium),
+                child: const PipeMindBrand(),
               ),
             ),
           ),
           Expanded(
             child: SingleChildScrollView(
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                section('WORKSPACE'),
-                _NavItem(icon: Icons.home_outlined, label: 'Home', active: isActive(AppRoute.home), onTap: () => s.go(AppRoute.home)),
-                _NavItem(icon: Icons.upload_outlined, label: 'Upload dataset', active: isActive(AppRoute.upload), onTap: () => s.go(AppRoute.upload)),
-                _NavItem(icon: Icons.fact_check_outlined, label: 'Profile & quality', active: isActive(AppRoute.profile), onTap: () => s.go(AppRoute.profile)),
-                _NavItem(icon: Icons.compare_arrows_rounded, label: 'Column mapping', active: isActive(AppRoute.mapping), onTap: () => s.go(AppRoute.mapping)),
-                section('DASHBOARDS'),
-                for (final m in AnalyticsModule.values)
-                  _NavItem(
-                    icon: m.icon,
-                    label: m.label,
-                    dot: m.accent,
-                    active: isActive(AppRoute.dashboard, m),
-                    onTap: () => s.go(AppRoute.dashboard, module: m),
-                  ),
-                section('AUTOML PIPELINE'),
-                _NavItem(icon: Icons.science_outlined, label: 'AutoML Experiments', active: isActive(AppRoute.experiments), onTap: () => s.go(AppRoute.experiments)),
-                _NavItem(icon: Icons.model_training_outlined, label: 'Trained Models', active: isActive(AppRoute.models), onTap: () => s.go(AppRoute.models)),
-                section('INSIGHTS'),
-                _NavItem(icon: Icons.auto_awesome_outlined, label: 'AI Copilot', active: isActive(AppRoute.copilot), onTap: () => s.go(AppRoute.copilot)),
-                _NavItem(icon: Icons.description_outlined, label: 'Reports', active: isActive(AppRoute.reports), onTap: () => s.go(AppRoute.reports)),
+                nav(Icons.science_outlined, 'AutoML', AppRoute.automl),
+                nav(Icons.model_training_outlined, 'Trained Models', AppRoute.models),
+                nav(Icons.forum_outlined, 'Chat', AppRoute.copilot),
+                nav(Icons.storage_outlined, 'Datasets', AppRoute.datasets,
+                    related: s.route == AppRoute.upload || s.route == AppRoute.profile),
+                nav(Icons.home_outlined, 'Overview', AppRoute.home),
+                nav(Icons.history_rounded, 'Experiments', AppRoute.experiments),
+                nav(Icons.description_outlined, 'Reports', AppRoute.reports),
               ]),
             ),
           ),
           const SizedBox(height: 12),
-          _NavItem(icon: Icons.settings_outlined, label: 'Settings', active: isActive(AppRoute.settings), onTap: () => s.go(AppRoute.settings)),
+          nav(Icons.settings_outlined, 'Settings', AppRoute.settings),
           const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.all(12),
@@ -184,12 +168,11 @@ class Sidebar extends StatelessWidget {
 }
 
 class _NavItem extends StatelessWidget {
-  const _NavItem({required this.icon, required this.label, required this.active, required this.onTap, this.dot});
+  const _NavItem({required this.icon, required this.label, required this.active, required this.onTap});
   final IconData icon;
   final String label;
   final bool active;
   final VoidCallback onTap;
-  final Color? dot;
 
   @override
   Widget build(BuildContext context) {
@@ -212,7 +195,6 @@ class _NavItem extends StatelessWidget {
                 Expanded(
                   child: Text(label, style: TextStyle(color: active ? z.text : z.navInactive, fontSize: 14, fontWeight: active ? FontWeight.w600 : FontWeight.w500)),
                 ),
-                if (dot != null) Container(width: 9, height: 9, decoration: BoxDecoration(color: dot, border: z.onRed ? Border.all(color: Colors.white, width: 1.5) : null, shape: BoxShape.circle)),
               ]),
             ),
           ),
@@ -250,7 +232,8 @@ class _PageHeaderState extends State<PageHeader> {
   @override
   Widget build(BuildContext context) {
     final z = context.z;
-    final s = context.read<AppState>();
+    final s = context.watch<AppState>();
+    if (_search.text != s.searchQuery) _search.text = s.searchQuery;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 18),
       decoration: BoxDecoration(color: z.surface, border: Border(bottom: BorderSide(color: z.border))),
@@ -265,24 +248,23 @@ class _PageHeaderState extends State<PageHeader> {
             const SizedBox(height: 2),
             Text(widget.title, style: heading(24, color: z.text)),
           ]),
-          Row(mainAxisSize: MainAxisSize.min, children: [
+          Wrap(spacing: 12, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
             SizedBox(
-              width: 260,
+              width: 220,
               child: ZTextField(
                 controller: _search,
-                hint: 'Search datasets, KPIs…',
+                hint: 'Search datasets…',
                 prefixIcon: Icons.search_rounded,
                 height: 40,
                 onChanged: s.setSearch,
                 onSubmitted: (q) {
                   s.setSearch(q);
-                  if (s.route != AppRoute.home) s.go(AppRoute.home);
+                  if (s.route != AppRoute.datasets) s.go(AppRoute.datasets);
                 },
               ),
             ),
-            const SizedBox(width: 16),
             const _NotificationsButton(),
-            for (final a in widget.actions) ...[const SizedBox(width: 16), a],
+            ...widget.actions,
           ]),
         ],
       ),
@@ -320,7 +302,7 @@ class _NotificationsButton extends StatelessWidget {
             child: SizedBox(
               width: 320,
               child: Row(children: [
-                Container(width: 8, height: 8, decoration: BoxDecoration(color: s.moduleOf(d).accent, shape: BoxShape.circle)),
+                Container(width: 8, height: 8, decoration: BoxDecoration(color: z.link, shape: BoxShape.circle)),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -439,7 +421,7 @@ class DatasetPicker extends StatelessWidget {
           PopupMenuItem(
             value: d.id,
             child: Row(children: [
-              Container(width: 8, height: 8, decoration: BoxDecoration(color: s.moduleOf(d).accent, shape: BoxShape.circle)),
+              Container(width: 8, height: 8, decoration: BoxDecoration(color: z.link, shape: BoxShape.circle)),
               const SizedBox(width: 10),
               Text(d.originalFileName, style: TextStyle(color: z.text, fontWeight: d.id == current?.id ? FontWeight.w700 : FontWeight.w400)),
             ]),

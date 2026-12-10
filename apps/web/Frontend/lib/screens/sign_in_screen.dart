@@ -89,17 +89,10 @@ class _SignInScreenState extends State<SignInScreen> {
               child: IntrinsicHeight(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   const SizedBox(height: 36),
-                  Center(
-                    child: Image.asset(
-                      Theme.of(context).brightness == Brightness.dark ? 'assets/images/logo_light.png' : 'assets/images/logo.png',
-                      width: 190,
-                      fit: BoxFit.contain,
-                      filterQuality: FilterQuality.medium,
-                    ),
-                  ),
+                  const Center(child: PipeMindBrand()),
                   const SizedBox(height: 14),
                   Text(
-                    _registering ? 'Create your PipeMind account.' : 'MLOps, AutoML & analytics\n— built for decision teams.',
+                    _registering ? 'Create your PipeMind account.' : 'Your workspace for data analysis and machine learning.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: z.textMuted, fontSize: 15, height: 1.5),
                   ),
@@ -247,45 +240,32 @@ class _Hero extends StatelessWidget {
             ),
           ]),
         );
-    Widget chip(String l, Color c) => Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(999), border: z.onRed ? Border.all(color: Colors.white, width: 1.5) : null),
-          child: Text(l, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
-        );
-
     final content = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Image.asset('assets/images/logo_light.png', width: 260, height: 64, fit: BoxFit.contain, filterQuality: FilterQuality.medium),
+      const PipeMindBrand(),
       const SizedBox(height: 44),
-      Text('From spreadsheet\nto decision,\nno analyst required.', style: heading(48, color: z.heroText).copyWith(height: 1.08)),
+      Text('Turn any dataset\ninto insights.', style: heading(48, color: z.heroText).copyWith(height: 1.08)),
       const SizedBox(height: 16),
       ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
-        child: Text('The unified MLOps, AutoML & analytics platform for Sales, HR and Marketing teams.', style: TextStyle(color: z.heroTextMuted, fontSize: 17, height: 1.55)),
+        child: Text('Turn any supported dataset into insights and trained models.', style: TextStyle(color: z.heroTextMuted, fontSize: 17, height: 1.55)),
       ),
       const SizedBox(height: 40),
       ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
         child: Column(children: [
           feature(Icons.upload_rounded, 'Upload once, analyze instantly', 'CSV and Excel files are profiled and quality-checked automatically.'),
-          feature(Icons.science_outlined, 'Autonomous ML & MLOps pipelines', 'Train, validate, critique, and export fitted pipelines safely in E2B.'),
+          feature(Icons.science_outlined, 'Automated machine learning', 'Train, validate, critique, and export fitted pipelines safely in E2B.'),
           feature(Icons.auto_awesome_outlined, 'Grounded AI Copilot', 'Plain-language explanations grounded strictly in your calculated results.'),
         ]),
       ),
     ]);
-    final chips = Wrap(spacing: 8, children: [
-      chip('AutoML', const Color(0xFF5D3A24)),
-      chip('Sales', const Color(0xFFC97A40)),
-      chip('HR', const Color(0xFF2E5663)),
-      chip('Marketing', const Color(0xFF7D5818)),
-    ]);
-
     const pad = EdgeInsets.symmetric(horizontal: 64, vertical: 56);
     if (!wide) {
       return Container(
         color: z.hero,
         padding: pad,
         width: double.infinity,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [content, const SizedBox(height: 24), chips]),
+        child: content,
       );
     }
     return Container(
@@ -298,7 +278,7 @@ class _Hero extends StatelessWidget {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: [content, Padding(padding: const EdgeInsets.only(top: 24), child: chips)],
+              children: [content],
             ),
           ),
         ),

@@ -13,7 +13,9 @@ import '../widgets/mobile.dart';
 import '../widgets/shell.dart';
 
 class ExperimentsScreen extends StatefulWidget {
-  const ExperimentsScreen({super.key});
+  const ExperimentsScreen({super.key, this.historyOnly = false});
+
+  final bool historyOnly;
 
   @override
   State<ExperimentsScreen> createState() => _ExperimentsScreenState();
@@ -39,8 +41,9 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final s = context.read<AppState>();
-      _datasetId = s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
+      _datasetId = s.experimentDatasetId ?? s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
       _load(selectId: s.selectedExperimentId);
     });
   }
@@ -67,18 +70,21 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
       if (s.datasets.isEmpty) await s.refreshDatasets();
       _datasetId ??= s.currentDatasetId ?? (s.datasets.isNotEmpty ? s.datasets.first.id : null);
       final paged = await s.api.listExperiments(page: 1, pageSize: 50);
+      if (!mounted) return;
       _experiments = paged.items;
       final targetId = selectId ?? _selected?.id ?? s.selectedExperimentId;
-      MlExperiment? pick;
       if (targetId != null) {
-        pick = _experiments.where((e) => e.id == targetId).firstOrNull;
+        await _select(targetId, silent: true);
+        if (!mounted) return;
       }
-      pick ??= _experiments.isNotEmpty ? _experiments.first : null;
-      if (pick != null) {
-        await _select(pick.id, silent: true);
-      } else {
-        _selected = null;
-        _logs = null;
+      if (_selected?.id != targetId || targetId == null) {
+        final first = _experiments.firstOrNull;
+        if (first != null) {
+          await _select(first.id, silent: true);
+        } else {
+          _selected = null;
+          _logs = null;
+        }
       }
       _schedulePoll();
     } on ApiException catch (e) {
@@ -123,7 +129,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
 
   Future<void> _createExperiment() async {
     final s = context.read<AppState>();
-    final dsId = _datasetId;
+    final dsId = _selectedDataset(s.datasets.where((d) => d.status != 'Deleted').toList());
     final name = _nameCtrl.text.trim();
     final obj = _objCtrl.text.trim();
     if (dsId == null) {
@@ -137,9 +143,9 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     setState(() => _creating = true);
     try {
       final created = await s.api.createExperiment(datasetId: dsId, name: name, objective: obj);
+      if (!mounted) return;
       _nameCtrl.clear();
       _objCtrl.clear();
-      if (!mounted) return;
       toast(context, 'Experiment started.');
       await _load(selectId: created.id);
     } on ApiException catch (e) {
@@ -235,7 +241,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
       maxWidth: 1240,
       gap: 20,
       children: [
-        _createCard(context, datasets),
+        if (!widget.historyOnly) _createCard(context, datasets),
         if (_loading)
           const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))
         else if (_error != null)
@@ -249,7 +255,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
         else if (_experiments.isEmpty)
           ZCard(
             child: Text(
-              'No AutoML experiments yet. Select a dataset and describe an ML objective above to launch PipeMind.',
+              'No training runs yet. Start an AutoML experiment to build a model.',
               style: TextStyle(color: z.textMuted, fontSize: 14),
             ),
           )
@@ -262,13 +268,14 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
 
     return AppShell(
       breadcrumb: 'PipeMind AutoML',
-      title: 'AutoML Experiments',
+      title: widget.historyOnly ? 'Experiments' : 'AutoML',
       actions: [
+        if (widget.historyOnly) ZButton(label: 'Start AutoML', onPressed: () => s.openExperiments()),
         ZButton(label: 'Refresh', style: ZButtonStyle.outline, icon: Icons.refresh_rounded, onPressed: _loading ? null : () => _load(selectId: _selected?.id)),
         ZButton(label: 'Trained Models', style: ZButtonStyle.secondary, icon: Icons.model_training_outlined, onPressed: () => s.go(AppRoute.models)),
       ],
       mobile: MobileChrome(
-        title: 'Experiments',
+        title: widget.historyOnly ? 'Experiments' : 'AutoML',
         tabBar: true,
         actions: [
           MobileIconButton(icon: Icons.refresh_rounded, label: 'Refresh', onPressed: () => _load(selectId: _selected?.id)),
@@ -279,15 +286,26 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
     );
   }
 
+  String? _selectedDataset(List<Dataset> datasets) =>
+      datasets.any((d) => d.id == _datasetId) ? _datasetId : datasets.firstOrNull?.id;
+
   Widget _createCard(BuildContext context, List<Dataset> datasets) {
+    final s = context.read<AppState>();
+    final datasetId = _selectedDataset(datasets);
     final z = context.z;
     return ZCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        const SectionHeader('New AutoML Experiment', subtitle: 'PipeMind profiles, plans, trains inside E2B sandbox, critiques, and exports your best pipeline.'),
+        const SectionHeader('Configure a training run',
+            subtitle: 'Select a dataset and describe what the model should learn. Review the generated plan before training.'),
+        const SizedBox(height: 12),
+        const Wrap(spacing: 8, runSpacing: 8, children: [
+          Tag('Dataset'), Tag('Data review'), Tag('Configuration'),
+          Tag('Training'), Tag('Evaluation'), Tag('Model artifact'),
+        ]),
         const SizedBox(height: 16),
-        if (datasets.isEmpty)
-          Row(children: [
-            Expanded(child: Text('Upload a CSV dataset first to start an experiment.', style: TextStyle(color: z.textMuted))),
+        if (datasetId == null)
+          Wrap(spacing: 12, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Text('Upload a dataset first to start an experiment.', style: TextStyle(color: z.textMuted)),
             ZButton(label: 'Upload dataset', onPressed: () => context.read<AppState>().go(AppRoute.upload)),
           ])
         else ...[
@@ -295,20 +313,24 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
             ZSelect<String>(
               label: 'Dataset',
               width: 280,
-              value: _datasetId ?? datasets.first.id,
+              value: datasetId,
               items: datasets.map((d) => d.id).toList(),
               itemLabel: (id) => datasets.where((d) => d.id == id).firstOrNull?.name ?? id,
               onChanged: (v) => setState(() => _datasetId = v),
             ),
             SizedBox(
               width: 280,
-              child: ZTextField(label: 'Experiment name', hint: 'e.g. Churn Prediction v1', controller: _nameCtrl),
+              child: ZTextField(label: 'Experiment name', hint: 'e.g. Baseline classifier', controller: _nameCtrl),
             ),
+          ]),
+          Wrap(spacing: 10, runSpacing: 8, children: [
+            ZButton(label: 'Preview columns', style: ZButtonStyle.outline, onPressed: () => _previewDataset(s, datasetId)),
+            ZButton(label: 'Upload dataset', style: ZButtonStyle.outline, onPressed: () => s.go(AppRoute.upload)),
           ]),
           const SizedBox(height: 12),
           ZTextField(
             label: 'ML objective',
-            hint: 'e.g. Predict customer churn (column: exited) maximizing F1 / ROC-AUC',
+            hint: 'e.g. Predict the label column and compare models by macro F1',
             controller: _objCtrl,
             maxLines: 2,
             height: 70,
@@ -319,6 +341,46 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
           ]),
         ],
       ]),
+    );
+  }
+
+  Future<void> _previewDataset(AppState state, String datasetId) async {
+    final preview = state.api.preview(datasetId);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Dataset preview'),
+        content: SizedBox(
+          width: 480,
+          child: FutureBuilder<DatasetPreview>(
+            future: preview,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                final error = snapshot.error;
+                return Text(error is ApiException ? error.message : 'Could not load the dataset preview.');
+              }
+              final data = snapshot.data;
+              if (data == null) return const LinearProgressIndicator();
+              return SingleChildScrollView(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Text('${fmtInt(data.rows)} rows · ${fmtInt(data.columns)} columns'),
+                  const SizedBox(height: 12),
+                  for (final name in data.columnNames)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(name),
+                      subtitle: Text(data.dtypes[name] ?? 'Type unavailable'),
+                    ),
+                ]),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close')),
+        ],
+      ),
     );
   }
 
@@ -370,7 +432,7 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SectionHeader(
           exp.name,
-          subtitle: 'Thread: ${exp.threadId} · ${exp.objective}',
+          subtitle: exp.objective,
           trailing: Wrap(spacing: 8, children: [
             Pill(exp.status, tone: _statusTone(exp.status)),
             if (!exp.isTerminal)
@@ -379,6 +441,14 @@ class _ExperimentsScreenState extends State<ExperimentsScreen> {
               ZButton(label: 'Retry failed stage', style: ZButtonStyle.outline, height: 34, loading: _acting, onPressed: _acting ? null : _resumeFailed),
           ]),
         ),
+        if (exp.taskType != null || exp.targetColumn != null || exp.currentNode != null) ...[
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            if (exp.taskType != null) Tag(exp.taskType!),
+            if (exp.targetColumn != null) Tag('Target: ${exp.targetColumn}'),
+            if (exp.currentNode != null) Tag('Stage: ${exp.currentNode}'),
+          ]),
+        ],
         if (exp.errorMessage != null) ...[
           const SizedBox(height: 12),
           Container(

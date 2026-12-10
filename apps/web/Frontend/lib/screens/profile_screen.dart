@@ -6,13 +6,13 @@ import 'package:provider/provider.dart';
 import '../api/api_client.dart';
 import '../core/app_state.dart';
 import '../core/format.dart';
-import '../core/modules.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import '../widgets/charts.dart';
 import '../widgets/common.dart';
 import '../widgets/mobile.dart';
 import '../widgets/shell.dart';
+import 'forecast_dialog.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -183,10 +183,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final d = s.currentDataset;
+    final hasSavedWorkflow = d != null && s.savedModuleOf(d) != null;
     return AppShell(
-      breadcrumb: d == null ? 'Profile & quality' : '${s.moduleOf(d).title} / ${d.originalFileName}',
+      breadcrumb: d == null ? 'Profile & quality' : 'Datasets / ${d.originalFileName}',
       title: 'Dataset profile & quality',
       actions: [
+        if (d != null && _profile != null)
+          ZButton(label: 'Forecast', style: ZButtonStyle.outline, onPressed: () => _forecast(s, d)),
         if (d != null)
           ZButton(
             label: 'Train AutoML Model',
@@ -195,19 +198,34 @@ class _ProfileScreenState extends State<ProfileScreen> {
             onPressed: () => s.openExperiments(datasetId: d.id),
           ),
       ],
-      below: const WorkflowStepper(current: 3),
+      below: hasSavedWorkflow ? const WorkflowStepper(current: 3) : null,
       mobile: MobileChrome(
         title: 'Data quality',
         subtitle: d?.originalFileName,
         leading: MobileLeading.back,
-        onLeading: () => s.go(AppRoute.upload),
-        step: 2,
-        stepLabel: 'Profile & quality',
+        onLeading: () => s.go(AppRoute.datasets),
+        actions: [
+          if (d != null && _profile != null)
+            MobileIconButton(icon: Icons.timeline_rounded, label: 'Forecast', onPressed: () => _forecast(s, d)),
+        ],
         body: _mobileBody(context, s, d),
-        bottomBar: MobileButton(label: 'Map columns', onPressed: _profile == null ? null : () => s.go(AppRoute.mapping)),
+        bottomBar: d == null ? null : MobileButton(
+          label: hasSavedWorkflow ? 'Open saved workflow' : 'Start AutoML',
+          onPressed: _profile == null ? null : () {
+            if (hasSavedWorkflow) {
+              s.go(AppRoute.mapping);
+            } else {
+              s.openExperiments(datasetId: d.id);
+            }
+          },
+        ),
       ),
       child: _content(context, s, d),
     );
+  }
+
+  void _forecast(AppState s, Dataset d) {
+    showDialog<void>(context: context, builder: (_) => ForecastDialog(api: s.api, datasetId: d.id));
   }
 
   Future<void> _openVersion(BuildContext context, DatasetVersion v) async {
@@ -431,7 +449,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   await _run('delete', () async {
                     await s.api.deleteDataset(d.id);
                     s.forgetDataset(d.id);
-                    s.go(AppRoute.home);
+                    s.go(AppRoute.datasets);
                   }, success: 'Dataset deleted.', reload: false);
                 },
         ),
@@ -572,12 +590,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 await _run('delete', () async {
                   await s.api.deleteDataset(d.id);
                   s.forgetDataset(d.id);
-                  s.go(AppRoute.home);
+                  s.go(AppRoute.datasets);
                 }, success: 'Dataset deleted.', reload: false);
               },
       ),
       const SizedBox(width: 24),
-      ZButton(label: 'Continue to mapping →', onPressed: p == null ? null : () => s.go(AppRoute.mapping)),
+      if (d != null && s.savedModuleOf(d) != null)
+        ZButton(label: 'Open saved workflow', onPressed: p == null ? null : () => s.go(AppRoute.mapping)),
     ]));
     if (_loading) children.insert(0, const LinearProgressIndicator(minHeight: 2));
     return PageBody(children: children);
@@ -636,7 +655,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       _ => c.uniqueCount <= 30 ? 'Category' : 'Text',
     };
     final r = switch (role) { 'identifier' => ' (ID)', 'currency' => ' · Currency', 'datetime' when base != 'Date' => ' · Date-like', 'email' => ' · Email', 'location' => ' · Location', _ => '' };
-    return dtype != null ? '$base$r' : '$base$r';
+    return dtype == null || dtype.toLowerCase() == base.toLowerCase() ? '$base$r' : '$base$r · $dtype';
   }
 
   String _sample(ColumnProfile c) {

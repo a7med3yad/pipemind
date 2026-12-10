@@ -98,14 +98,16 @@ Map<String, dynamic> _metrics(Map<String, dynamic> req) {
         'counts': [for (var i = 0; i < labels.length; i++) 630 - i],
       };
     }
-    if (types.contains('group_aggregation')) out['group_aggregation'] = {
-      for (final v in values)
-        v: {
-          'labels': labels,
-          'sum': [for (var i = 0; i < labels.length; i++) (v == 'Qty' ? 2000.0 : 600000.0) - i * 10],
-          'mean': [for (var i = 0; i < labels.length; i++) 5.0],
-        },
-    };
+    if (types.contains('group_aggregation')) {
+      out['group_aggregation'] = {
+        for (final v in values)
+          v: {
+            'labels': labels,
+            'sum': [for (var i = 0; i < labels.length; i++) (v == 'Qty' ? 2000.0 : 600000.0) - i * 10],
+            'mean': [for (var i = 0; i < labels.length; i++) 5.0],
+          },
+      };
+    }
   }
   return out;
 }
@@ -160,9 +162,9 @@ void main() {
     }
 
     await settle();
-    // Home: recent sessions from GET /datasets.
-    expect(find.text('sales_q3_orders.xlsx'), findsWidgets);
-    expect(find.text('Mapping columns'), findsOneWidget);
+    // The overview shows live dataset metadata.
+    expect(find.text('sales_q3_orders'), findsOneWidget);
+    expect(find.text('Recent datasets'), findsOneWidget);
 
     await tester.runAsync(() => s.openDataset(_dsId));
     s.go(AppRoute.profile);
