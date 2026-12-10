@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("TheAnalyst.API")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+902dcbe7b5f494cd8d7d08e85aec79e50ab5025c")]
 [assembly: System.Reflection.AssemblyProductAttribute("TheAnalyst.API")]
 [assembly: System.Reflection.AssemblyTitleAttribute("TheAnalyst.API")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

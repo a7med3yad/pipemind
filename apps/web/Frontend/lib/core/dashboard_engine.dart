@@ -2,8 +2,8 @@ import 'dart:math' as math;
 
 import '../api/api_client.dart';
 import '../models/models.dart';
+import 'dataset_inspector.dart';
 import 'format.dart';
-import 'modules.dart';
 
 class Kpi {
   Kpi(this.label, this.value, {this.suffix = '', this.delta, this.deltaUp, this.caption = '', this.available = true});
@@ -50,21 +50,37 @@ class Panel {
   final String? unavailable;
 }
 
+class CorrelationMatrixData {
+  CorrelationMatrixData({required this.columns, required this.values});
+  final List<String> columns;
+  final Map<String, Map<String, double?>> values;
+
+  bool get isEmpty => columns.length < 2 || values.isEmpty;
+}
+
 class DashboardData {
   DashboardData({
     required this.datasetId,
+    required this.config,
     required this.kpis,
     required this.trend,
     required this.panels,
+    required this.correlation,
+    this.distributions,
+    this.recommendations,
     this.metricsError,
     required this.context,
     required this.computedAt,
   });
 
   final String datasetId;
+  final AnalysisConfig config;
   final List<Kpi> kpis;
   final Panel trend;
   final List<Panel> panels;
+  final CorrelationMatrixData correlation;
+  final DistributionsReport? distributions;
+  final DatasetRecommendations? recommendations;
   final String? metricsError;
 
   /// Plain-text summary of the calculated results, used to ground Copilot prompts.
@@ -75,116 +91,313 @@ class DashboardData {
         ...kpis.where((k) => k.available).map((k) => k.label),
         if (trend.unavailable == null) trend.title,
         ...panels.where((p) => p.unavailable == null).map((p) => p.title),
+        if (!correlation.isEmpty) 'Correlation matrix',
+        if (distributions != null && (distributions!.numeric.isNotEmpty || distributions!.categorical.isNotEmpty))
+          'Column distributions',
       ];
 }
 
-typedef _NumericStats = ({
-  double? sum,
-  double? mean,
-  double? median,
-  double? min,
-  double? max,
-  double? std,
-  int? count,
-});
-
-/// Builds a dashboard from the analytics engine (`POST /datasets/{id}/metrics`)
-/// and the stored `DatasetProfile` for **any** tabular dataset — no hardcoded
-/// business domain required.
+/// Domain-independent exploratory analytics engine powered by PipeMind's
+/// `/profile`, `/metrics`, `/distributions`, and `/recommendations` endpoints.
 class DashboardEngine {
-  DashboardEngine(this.api, this.dataset, this.mapping, this.currency);
+  DashboardEngine(this.api, this.dataset, {AnalysisConfig? config}) : _overrideConfig = config;
 
   final ZAnalystApi api;
   final Dataset dataset;
-  final Map<String, String> mapping;
-  final String currency;
+  final AnalysisConfig? _overrideConfig;
 
   String? metricsError;
   late DatasetProfile profile;
 
-  static final _additiveNameRe = RegExp(
-    r'(amount|revenue|sales|total|cost|spend|profit|qty|quantity|units|leads|clicks|impressions|conversions|count|volume|orders|income|budget)',
-    caseSensitive: false,
-  );
-
-  String? col(String key) {
-    final c = mapping[key];
-    return (c == null || c.isEmpty || profile.column(c) == null) ? null : c;
-  }
-
   Future<DashboardData> build() async {
     profile = dataset.profile ?? await api.getProfile(dataset.id);
-    return _buildGeneric();
+
+    DatasetRecommendations? recs;
+    try {
+      recs = await api.getRecommendations(dataset.id);
+    } on ApiException {
+      recs = null;
+    }
+
+    final inspector = DatasetInspector(profile, recommendations: recs);
+    final suggested = inspector.suggestDefaultConfig();
+    final cfg = _overrideConfig ?? suggested;
+
+    final measures = cfg.measureColumns
+        .where((c) => profile.column(c)?.isNumeric ?? false)
+        .toList();
+    final primaryMeasure = measures.isNotEmpty ? measures.first : null;
+    final dateCol = (cfg.dateColumn != null && profile.column(cfg.dateColumn) != null)
+        ? cfg.dateColumn
+        : null;
+    final groupCol = (cfg.groupByColumn != null && profile.column(cfg.groupByColumn) != null)
+        ? cfg.groupByColumn
+        : null;
+
+    // 1. Numeric summaries + correlation matrix in one backend call when numeric columns exist.
+    final numericSummary = <String, Map<String, double?>>{};
+    var correlation = CorrelationMatrixData(columns: const [], values: const {});
+    final metricCols = (measures.isNotEmpty ? measures : inspector.allNumericColumns.take(8).map((c) => c.name).toList());
+    if (metricCols.isNotEmpty) {
+      final types = <String>['numeric_summary', if (metricCols.length >= 2) 'correlation'];
+      try {
+        final r = await api.calculateMetrics(
+          dataset.id,
+          metricTypes: types,
+          valueColumns: metricCols,
+          persist: true,
+        );
+        final ns = (r['numeric_summary'] as Map?) ?? {};
+        for (final c in metricCols) {
+          final m = ns[c];
+          if (m is Map) {
+            numericSummary[c] = {
+              'count': (m['count'] as num?)?.toDouble(),
+              'sum': (m['sum'] as num?)?.toDouble(),
+              'mean': (m['mean'] as num?)?.toDouble(),
+              'median': (m['median'] as num?)?.toDouble(),
+              'std': (m['std'] as num?)?.toDouble(),
+              'min': (m['min'] as num?)?.toDouble(),
+              'max': (m['max'] as num?)?.toDouble(),
+            };
+          }
+        }
+        final rawCorr = r['correlation'];
+        if (rawCorr is Map && rawCorr.isNotEmpty) {
+          final cols = rawCorr.keys.map((e) => e.toString()).toList();
+          final matrix = <String, Map<String, double?>>{};
+          for (final rowKey in cols) {
+            final rowMap = rawCorr[rowKey];
+            if (rowMap is Map) {
+              matrix[rowKey] = {
+                for (final colKey in cols) colKey: (rowMap[colKey] as num?)?.toDouble(),
+              };
+            }
+          }
+          correlation = CorrelationMatrixData(columns: cols, values: matrix);
+        }
+      } on ApiException catch (e) {
+        metricsError ??= e.message;
+        for (final c in metricCols) {
+          final p = profile.column(c);
+          if (p != null) {
+            numericSummary[c] = {
+              'mean': p.mean,
+              'median': p.median,
+              'std': p.std,
+              'min': p.min,
+              'max': p.max,
+              'sum': p.mean == null ? null : p.mean! * (profile.rowCount - p.missingCount),
+            };
+          }
+        }
+      }
+    }
+
+    // 2. Time series trend (when a date column and numeric measure are available).
+    List<({DateTime month, double value})>? monthly;
+    if (dateCol != null && primaryMeasure != null) {
+      final g = await _group(dateCol, [primaryMeasure], topN: 100000);
+      final m = g?[primaryMeasure];
+      if (m != null) {
+        monthly = byMonth(m.map((k, v) => MapEntry(k, v.sum)));
+      }
+    } else if (dateCol != null) {
+      final counts = await _counts(dateCol, topN: 100000);
+      if (counts != null) monthly = byMonth(counts);
+    }
+    final change = monthly == null ? null : periodChange(monthly);
+
+    // 3. Distributions (histograms & categorical counts).
+    DistributionsReport? distributions;
+    try {
+      distributions = await api.getDistributions(dataset.id, bins: 8);
+    } on ApiException {
+      distributions = null;
+    }
+
+    // 4. Build dynamic KPIs reflecting the actual dataset.
+    final completeness = (100.0 - profile.missingCellPct).clamp(0.0, 100.0);
+    final kpis = <Kpi>[
+      Kpi('Rows', fmtInt(profile.rowCount), caption: '${fmtInt(profile.columnCount)} columns'),
+      Kpi(
+        'Completeness',
+        completeness.toStringAsFixed(1),
+        suffix: '%',
+        caption: '${fmtInt(profile.totalMissing)} missing cells · ${fmtInt(profile.duplicateRows)} duplicates',
+      ),
+    ];
+
+    if (primaryMeasure != null && numericSummary[primaryMeasure] != null) {
+      final s = numericSummary[primaryMeasure]!;
+      if (s['sum'] != null) {
+        kpis.add(Kpi(
+          'Sum ($primaryMeasure)',
+          fmtCompact(s['sum']),
+          delta: change == null ? null : '${change.pct >= 0 ? '▲' : '▼'} ${fmtSigned(change.pct)}',
+          deltaUp: change == null ? null : change.pct >= 0,
+          caption: change?.label ?? 'Total across non-null rows',
+        ));
+      }
+      if (s['mean'] != null) {
+        kpis.add(Kpi(
+          'Mean ($primaryMeasure)',
+          fmtNum(s['mean'], decimals: 2),
+          caption: 'Median ${fmtNum(s['median'], decimals: 2)} · σ ${fmtNum(s['std'], decimals: 2)}',
+        ));
+      }
+    }
+    if (groupCol != null) {
+      final gp = profile.column(groupCol);
+      kpis.add(Kpi(
+        'Distinct ($groupCol)',
+        fmtInt(gp?.uniqueCount ?? 0),
+        caption: gp?.topCategories.isNotEmpty == true ? 'Top: ${gp!.topCategories.keys.first}' : 'Grouping dimension',
+      ));
+    }
+    if (change != null) {
+      kpis.add(Kpi(
+        'Period Change',
+        change.pct.toStringAsFixed(1),
+        suffix: '%',
+        deltaUp: change.pct >= 0,
+        caption: change.label,
+      ));
+    }
+
+    // 5. Trend panel.
+    final trend = monthly == null
+        ? Panel(
+            title: primaryMeasure != null ? 'Time trend · $primaryMeasure' : 'Record volume over time',
+            kind: PanelKind.series,
+            unavailable: dateCol == null
+                ? 'Select a date/time column to view monthly trends.'
+                : 'Values in "$dateCol" could not be bucketed into calendar months.',
+          )
+        : Panel(
+            title: primaryMeasure != null ? '$primaryMeasure over time' : 'Records over time',
+            subtitle: '$dateCol · ${monthShort(monthly.first.month.month)} ${monthly.first.month.year} – ${monthShort(monthly.last.month.month)} ${monthly.last.month.year}',
+            kind: PanelKind.series,
+            items: [
+              for (final p in monthly.length > 12 ? monthly.sublist(monthly.length - 12) : monthly)
+                BarItem(monthShort(p.month.month), p.value, fmtCompact(p.value)),
+            ],
+          );
+
+    // 6. Group breakdown panels (horizontal bar + donut share) and numeric summary table.
+    Panel groupBarPanel;
+    Panel groupSharePanel;
+    if (groupCol == null) {
+      groupBarPanel = Panel(
+        title: 'Dimension breakdown',
+        kind: PanelKind.hbars,
+        unavailable: 'Select a categorical or boolean column to group records.',
+      );
+      groupSharePanel = Panel(
+        title: 'Category distribution',
+        kind: PanelKind.donut,
+        unavailable: 'Select a categorical or boolean column to inspect share.',
+      );
+    } else if (primaryMeasure != null) {
+      final g = (await _group(groupCol, [primaryMeasure], topN: 10))?[primaryMeasure];
+      if (g != null && g.isNotEmpty) {
+        groupBarPanel = Panel(
+          title: '$primaryMeasure by $groupCol',
+          subtitle: 'Sum · top ${g.length.clamp(1, 8)}',
+          kind: PanelKind.hbars,
+          items: [for (final e in g.entries.take(8)) BarItem(e.key, e.value.sum, fmtCompact(e.value.sum))],
+        );
+        final shareValues = g.map((k, v) => MapEntry(k, math.max(0, v.sum)));
+        groupSharePanel = Panel(
+          title: 'Share by $groupCol',
+          subtitle: 'Proportion of $primaryMeasure',
+          kind: PanelKind.donut,
+          items: _shares(shareValues, profile.column(groupCol)?.uniqueCount),
+        );
+      } else {
+        final counts = await _counts(groupCol, topN: 12) ?? {};
+        groupBarPanel = Panel(
+          title: 'Records by $groupCol',
+          subtitle: 'Row count',
+          kind: PanelKind.hbars,
+          items: [for (final e in counts.entries.take(8)) BarItem(e.key, e.value, fmtInt(e.value))],
+        );
+        groupSharePanel = Panel(
+          title: 'Share by $groupCol',
+          subtitle: 'Proportion of rows',
+          kind: PanelKind.donut,
+          items: _shares(counts, profile.column(groupCol)?.uniqueCount),
+        );
+      }
+    } else {
+      final counts = await _counts(groupCol, topN: 12) ?? {};
+      groupBarPanel = Panel(
+        title: 'Records by $groupCol',
+        subtitle: 'Row count',
+        kind: PanelKind.hbars,
+        items: [for (final e in counts.entries.take(8)) BarItem(e.key, e.value, fmtInt(e.value))],
+      );
+      groupSharePanel = Panel(
+        title: 'Share by $groupCol',
+        subtitle: 'Proportion of rows',
+        kind: PanelKind.donut,
+        items: _shares(counts, profile.column(groupCol)?.uniqueCount),
+      );
+    }
+
+    // 7. Numeric summary statistics table across active numeric measures.
+    final summaryTable = numericSummary.isEmpty
+        ? Panel(
+            title: 'Numeric summary statistics',
+            kind: PanelKind.table,
+            unavailable: 'No numeric columns detected in this dataset.',
+          )
+        : Panel(
+            title: 'Numeric summary statistics',
+            subtitle: '${numericSummary.length} numeric column(s)',
+            kind: PanelKind.table,
+            columns: const ['Column', 'Min', 'Mean', 'Median', 'Std Dev', 'Max'],
+            rows: [
+              for (final e in numericSummary.entries.take(8))
+                [
+                  e.key,
+                  fmtNum(e.value['min'], decimals: 2),
+                  fmtNum(e.value['mean'], decimals: 2),
+                  fmtNum(e.value['median'], decimals: 2),
+                  fmtNum(e.value['std'], decimals: 2),
+                  fmtNum(e.value['max'], decimals: 2),
+                ],
+            ],
+          );
+
+    final panels = [groupBarPanel, groupSharePanel, summaryTable];
+    final effectiveConfig = cfg.copyWith(
+      dateColumn: () => dateCol,
+      groupByColumn: () => groupCol,
+      measureColumns: metricCols,
+    );
+
+    return DashboardData(
+      datasetId: dataset.id,
+      config: effectiveConfig,
+      kpis: kpis,
+      trend: trend,
+      panels: panels,
+      correlation: correlation,
+      distributions: distributions,
+      recommendations: recs,
+      metricsError: metricsError,
+      context: _contextFrom(kpis, panels, trend, correlation),
+      computedAt: DateTime.now(),
+    );
   }
 
-  // ───────── engine calls ─────────
+  // ───────── Backend metric calls ─────────
 
   bool _isNumeric(String? c) => c != null && (profile.column(c)?.isNumeric ?? false);
 
-  bool _isCurrency(String? c) => c != null && (profile.column(c)?.semanticRole ?? '').toLowerCase() == 'currency';
-
-  bool _isAdditive(String c) => _isCurrency(c) || _additiveNameRe.hasMatch(c);
-
-  String _totalLabel(String c) => c.toLowerCase().startsWith('total') ? c : 'Total $c';
-
-  String _fmtVal(String c, double v, {bool compact = true}) {
-    if (_isCurrency(c)) return fmtMoney(v, currency, compact: compact);
-    return compact ? fmtCompact(v) : fmtNum(v);
-  }
-
-  Future<Map<String, _NumericStats>> _stats(List<String?> cols) async {
-    final numeric = cols.whereType<String>().where(_isNumeric).toSet().toList();
-    if (numeric.isEmpty) return {};
-    try {
-      final r = await api.calculateMetrics(
-        dataset.id,
-        metricTypes: ['numeric_summary'],
-        valueColumns: numeric,
-        persist: false,
-      );
-      final s = (r['numeric_summary'] as Map?) ?? {};
-      final out = <String, _NumericStats>{};
-      for (final c in numeric) {
-        final m = s[c];
-        if (m is Map) {
-          out[c] = (
-            sum: (m['sum'] as num?)?.toDouble(),
-            mean: (m['mean'] as num?)?.toDouble(),
-            median: (m['median'] as num?)?.toDouble(),
-            min: (m['min'] as num?)?.toDouble(),
-            max: (m['max'] as num?)?.toDouble(),
-            std: (m['std'] as num?)?.toDouble(),
-            count: (m['count'] as num?)?.toInt(),
-          );
-        }
-      }
-      return out;
-    } on ApiException catch (e) {
-      metricsError ??= e.message;
-      // Fallback from the stored profile.
-      return {
-        for (final c in numeric)
-          if (profile.column(c) case final cp?)
-            c: (
-              sum: cp.mean == null ? null : cp.mean! * (profile.rowCount - cp.missingCount),
-              mean: cp.mean,
-              median: cp.median,
-              min: cp.min,
-              max: cp.max,
-              std: cp.std,
-              count: profile.rowCount - cp.missingCount,
-            ),
-      };
-    }
-  }
-
-  /// group_aggregation: column -> label -> (sum, mean, count).
-  Future<Map<String, Map<String, ({double sum, double mean, int count})>>?> _group(
-    String? by,
-    List<String?> values, {
-    int topN = 10,
-  }) async {
-    final numeric = values.whereType<String>().where((c) => c != by && _isNumeric(c)).toSet().toList();
+  Future<Map<String, Map<String, ({double sum, double mean})>>?> _group(String? by, List<String?> values, {int topN = 10}) async {
+    final numeric = values.whereType<String>().where(_isNumeric).toSet().toList();
     if (by == null || numeric.isEmpty) return null;
     try {
       final r = await api.calculateMetrics(
@@ -196,21 +409,19 @@ class DashboardEngine {
         persist: false,
       );
       final g = (r['group_aggregation'] as Map?) ?? {};
-      final out = <String, Map<String, ({double sum, double mean, int count})>>{};
+      final out = <String, Map<String, ({double sum, double mean})>>{};
       for (final c in numeric) {
         final m = g[c];
         if (m is! Map) continue;
         final labels = (m['labels'] as List? ?? []).map((e) => e.toString()).toList();
         final sums = (m['sum'] as List? ?? []);
         final means = (m['mean'] as List? ?? []);
-        final counts = (m['count'] as List? ?? []);
         out[c] = {
           for (var i = 0; i < labels.length; i++)
             if (i < sums.length && i < means.length && sums[i] is num && means[i] is num)
               labels[i]: (
                 sum: (sums[i] as num).toDouble(),
                 mean: (means[i] as num).toDouble(),
-                count: (i < counts.length && counts[i] is num) ? (counts[i] as num).toInt() : 0,
               ),
         };
       }
@@ -221,7 +432,6 @@ class DashboardEngine {
     }
   }
 
-  /// Row counts per group value.
   Future<Map<String, double>?> _counts(String? by, {int topN = 5000}) async {
     if (by == null) return null;
     final p = profile.column(by);
@@ -233,7 +443,7 @@ class DashboardEngine {
         dataset.id,
         metricTypes: ['group_counts'],
         groupBy: by,
-        valueColumns: [],
+        valueColumns: const [],
         topN: topN,
         persist: false,
       );
@@ -250,33 +460,20 @@ class DashboardEngine {
     }
   }
 
-  Future<Map<String, double>?> _correlations(String target, List<String> numericCols) async {
-    if (numericCols.length < 2) return null;
-    try {
-      final result = await api.calculateMetrics(
-        dataset.id,
-        metricTypes: ['correlation'],
-        valueColumns: numericCols.take(8).toList(),
-        persist: false,
-      );
-      final corr = result['correlation'];
-      if (corr is! Map) return null;
-      final row = corr[target];
-      if (row is! Map) return null;
-      final out = <String, double>{};
-      row.forEach((k, v) {
-        final key = k.toString();
-        if (key != target && v is num && !v.isNaN && !v.isInfinite) {
-          out[key] = v.toDouble();
-        }
-      });
-      return out;
-    } on ApiException {
-      return null;
-    }
+  List<BarItem> _shares(Map<String, double> values, int? uniqueCount) {
+    final total = values.values.fold<double>(0, (a, b) => a + b);
+    if (total <= 0) return [];
+    final sorted = values.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    final head = sorted.take(4).toList();
+    final rest = sorted.skip(4).fold<double>(0, (a, e) => a + e.value);
+    final restCount = math.max(sorted.length - 4, (uniqueCount ?? sorted.length) - 4);
+    return [
+      for (final e in head) BarItem(e.key, e.value / total * 100, fmtPct(e.value / total * 100, decimals: 0)),
+      if (rest > 0) BarItem('Other ($restCount)', rest / total * 100, fmtPct(rest / total * 100, decimals: 0)),
+    ];
   }
 
-  // ───────── time buckets ─────────
+  // ───────── Time buckets ─────────
 
   static DateTime? parseDate(String s) {
     final t = s.trim();
@@ -309,22 +506,6 @@ class DashboardEngine {
     return [for (final k in keys) (month: k, value: buckets[k]!)];
   }
 
-  static List<({DateTime week, double value})>? byWeek(Map<String, double> values) {
-    final buckets = <DateTime, double>{};
-    var parsed = 0;
-    values.forEach((label, v) {
-      final d = parseDate(label);
-      if (d == null) return;
-      parsed++;
-      final monday = DateTime(d.year, d.month, d.day).subtract(Duration(days: d.weekday - 1));
-      buckets[monday] = (buckets[monday] ?? 0) + v;
-    });
-    if (values.isEmpty || parsed < values.length * 0.8) return null;
-    final keys = buckets.keys.toList()..sort();
-    return [for (final k in keys) (week: k, value: buckets[k]!)];
-  }
-
-  /// Compares the last period with the previous one (quarters when >= 6 months).
   static ({double pct, String label})? periodChange(List<({DateTime month, double value})> s) {
     if (s.length >= 6) {
       final last = s.sublist(s.length - 3).fold<double>(0, (a, e) => a + e.value);
@@ -340,8 +521,8 @@ class DashboardEngine {
     return null;
   }
 
-  String _contextFrom(List<Kpi> kpis, List<Panel> panels, Panel trend) {
-    final b = StringBuffer('Dashboard results for dataset "${dataset.name}" (${dataset.originalFileName}, ${fmtInt(profile.rowCount)} rows, ${fmtInt(profile.columnCount)} columns).\n');
+  String _contextFrom(List<Kpi> kpis, List<Panel> panels, Panel trend, CorrelationMatrixData corr) {
+    final b = StringBuffer('Exploratory analytics for dataset "${dataset.name}" (${dataset.originalFileName}, ${fmtInt(profile.rowCount)} rows, ${fmtInt(profile.columnCount)} columns).\n');
     for (final k in kpis) {
       b.writeln('- ${k.label}: ${k.available ? '${k.value}${k.suffix}' : 'unavailable'}${k.delta != null ? ' (${k.delta} ${k.caption})' : ''}');
     }
@@ -353,429 +534,17 @@ class DashboardEngine {
         b.writeln('${p.title} (${p.subtitle}): ${p.items.map((i) => '${i.label}=${i.display}').join(', ')}');
       }
     }
+    if (!corr.isEmpty) {
+      final pairs = <String>[];
+      for (var i = 0; i < corr.columns.length; i++) {
+        for (var j = i + 1; j < corr.columns.length; j++) {
+          final a = corr.columns[i], c = corr.columns[j];
+          final v = corr.values[a]?[c];
+          if (v != null) pairs.add('$a vs $c = ${v.toStringAsFixed(3)}');
+        }
+      }
+      if (pairs.isNotEmpty) b.writeln('Correlations: ${pairs.take(8).join(', ')}');
+    }
     return b.toString();
   }
-
-  // ───────── Generic dataset builder ─────────
-
-  Future<DashboardData> _buildGeneric() async {
-    final dateCol = col('dateColumn');
-    final primary = col('primaryMetric');
-    final secondary = col('secondaryMetric');
-    final groupCol = col('groupBy');
-    final secondaryGroup = col('secondaryGroup');
-
-    // Collect up to 4 non-identifier numeric columns (putting user-selected primary/secondary first).
-    final allNumeric = <String>[
-      if (primary != null) primary,
-      if (secondary != null && secondary != primary) secondary,
-      for (final c in profile.columns)
-        if (c.isNumeric && !c.isConstant && !isLikelyIdentifier(c) && c.name != primary && c.name != secondary) c.name,
-    ];
-    if (allNumeric.isEmpty) {
-      for (final c in profile.columns) {
-        if (c.isNumeric && !c.isConstant && c.name != primary && c.name != secondary) {
-          allNumeric.add(c.name);
-        }
-      }
-    }
-
-    final trackedNumeric = allNumeric.take(4).toList();
-    final stats = await _stats(trackedNumeric);
-
-    // Time-series aggregation if a date column is mapped/detected.
-    List<({DateTime month, double value})>? monthly;
-    List<({DateTime week, double value})>? weekly;
-    if (dateCol != null) {
-      if (primary != null) {
-        final g = await _group(dateCol, [primary], topN: 100000);
-        final m = g?[primary];
-        if (m != null) {
-          final seriesMap = m.map((k, v) => MapEntry(k, _isAdditive(primary) ? v.sum : v.mean));
-          monthly = byMonth(seriesMap);
-          if (monthly == null) weekly = byWeek(seriesMap);
-        }
-      } else {
-        final c = await _counts(dateCol, topN: 100000);
-        if (c != null) {
-          monthly = byMonth(c);
-          if (monthly == null) weekly = byWeek(c);
-        }
-      }
-    }
-    final change = monthly == null ? null : periodChange(monthly);
-
-    // ── KPIs ──
-    final completeness = (100 - profile.missingCellPct).clamp(0, 100);
-    final kpis = <Kpi>[
-      Kpi(
-        'Total Rows',
-        fmtInt(profile.rowCount),
-        caption: '${fmtInt(profile.columnCount)} columns · ${fmtInt(profile.duplicateRows)} duplicates',
-      ),
-      Kpi(
-        'Data Completeness',
-        completeness.toStringAsFixed(1),
-        suffix: '%',
-        caption: profile.totalMissing == 0
-            ? 'No missing values'
-            : '${fmtInt(profile.totalMissing)} missing across ${profile.columnsWithMissing} cols',
-      ),
-    ];
-
-    if (primary != null && stats[primary] != null) {
-      final st = stats[primary]!;
-      final additive = _isAdditive(primary);
-      if (additive && st.sum != null) {
-        kpis.add(Kpi(
-          _totalLabel(primary),
-          _fmtVal(primary, st.sum!),
-          delta: change == null ? null : '${change.pct >= 0 ? '▲' : '▼'} ${fmtSigned(change.pct)}',
-          deltaUp: change == null ? null : change.pct >= 0,
-          caption: change?.label ?? 'Sum across ${fmtInt(st.count ?? profile.rowCount)} rows',
-        ));
-      }
-      if (st.mean != null) {
-        final rangeText = (st.min != null && st.max != null)
-            ? 'Min ${fmtNum(st.min)} · Max ${fmtNum(st.max)}'
-            : (st.median != null ? 'Median ${fmtNum(st.median)}' : 'Average');
-        kpis.add(Kpi(
-          'Avg $primary',
-          _fmtVal(primary, st.mean!, compact: _isCurrency(primary)),
-          caption: rangeText,
-        ));
-      }
-      if (!additive && st.min != null && st.max != null) {
-        kpis.add(Kpi(
-          '$primary Range',
-          '${fmtNum(st.min)} – ${fmtNum(st.max)}',
-          caption: st.median != null ? 'Median ${fmtNum(st.median)}' : 'Min to max',
-        ));
-      }
-    }
-
-    if (change != null) {
-      kpis.add(Kpi(
-        'Period Growth',
-        change.pct.toStringAsFixed(1),
-        suffix: '%',
-        deltaUp: change.pct >= 0,
-        caption: change.label,
-      ));
-    }
-
-    for (final extra in trackedNumeric.where((c) => c != primary).take(2)) {
-      final st = stats[extra];
-      if (st == null) continue;
-      if (_isAdditive(extra) && st.sum != null) {
-        kpis.add(Kpi(
-          _totalLabel(extra),
-          _fmtVal(extra, st.sum!),
-          caption: st.mean != null ? 'Avg ${_fmtVal(extra, st.mean!, compact: false)}' : 'Sum of $extra',
-        ));
-      } else if (st.mean != null) {
-        kpis.add(Kpi(
-          'Avg $extra',
-          _fmtVal(extra, st.mean!, compact: _isCurrency(extra)),
-          caption: (st.min != null && st.max != null) ? 'Range ${fmtNum(st.min)} – ${fmtNum(st.max)}' : 'Mean of $extra',
-        ));
-      }
-    }
-
-    // If no numeric columns were available, surface categorical highlights in KPIs.
-    if (trackedNumeric.isEmpty && groupCol != null) {
-      final gp = profile.column(groupCol);
-      if (gp != null) {
-        kpis.add(Kpi('Unique $groupCol', fmtInt(gp.uniqueCount), caption: 'Distinct categories'));
-        if (gp.topCategories.isNotEmpty) {
-          final top = gp.topCategories.entries.first;
-          kpis.add(Kpi('Top $groupCol', top.key, caption: '${fmtInt(top.value)} records'));
-        }
-      }
-    }
-
-    // ── Group queries (reused across trend, bars, and summary table) ──
-    final groupMetrics = [
-      if (primary != null) primary,
-      if (secondary != null && secondary != primary) secondary,
-    ];
-    final groupCounts = await _counts(groupCol);
-    final groupAgg = (groupCol != null && groupMetrics.isNotEmpty)
-        ? await _group(groupCol, groupMetrics, topN: 12)
-        : null;
-
-    // ── Primary trend / overview chart ──
-    late final Panel trend;
-    var usedGroupPrimaryInTrend = false;
-    if (monthly != null && monthly.isNotEmpty) {
-      final slice = monthly.length > 12 ? monthly.sublist(monthly.length - 12) : monthly;
-      final metricTitle = primary ?? 'Records';
-      trend = Panel(
-        title: primary != null ? '$metricTitle over time' : 'Records over time',
-        subtitle: '${_isCurrency(primary) ? '$currency · ' : ''}${monthShort(monthly.first.month.month)} ${monthly.first.month.year} – ${monthShort(monthly.last.month.month)} ${monthly.last.month.year}',
-        kind: PanelKind.series,
-        items: [
-          for (final p in slice)
-            BarItem(
-              monthShort(p.month.month),
-              p.value,
-              primary != null ? fmtCompact(p.value) : fmtInt(p.value),
-            ),
-        ],
-      );
-    } else if (weekly != null && weekly.isNotEmpty) {
-      final slice = weekly.length > 12 ? weekly.sublist(weekly.length - 12) : weekly;
-      trend = Panel(
-        title: primary != null ? '$primary by week' : 'Records by week',
-        subtitle: 'Latest ${slice.length} weeks',
-        kind: PanelKind.series,
-        items: [
-          for (var i = 0; i < slice.length; i++)
-            BarItem('W${i + 1}', slice[i].value, primary != null ? fmtCompact(slice[i].value) : fmtInt(slice[i].value)),
-        ],
-      );
-    } else if (groupCol != null && primary != null && groupAgg?[primary] != null && groupAgg![primary]!.isNotEmpty) {
-      usedGroupPrimaryInTrend = true;
-      final additive = _isAdditive(primary);
-      final entries = groupAgg[primary]!.entries.take(8).toList();
-      trend = Panel(
-        title: '${additive ? 'Total' : 'Average'} $primary by $groupCol',
-        subtitle: _isCurrency(primary) ? currency : (additive ? 'Sum' : 'Mean'),
-        kind: PanelKind.vbars,
-        items: [
-          for (final e in entries)
-            BarItem(
-              _abbr(e.key),
-              additive ? e.value.sum : e.value.mean,
-              additive ? fmtCompact(e.value.sum) : fmtNum(e.value.mean),
-            ),
-        ],
-      );
-    } else if (groupCol != null && groupCounts != null && groupCounts.isNotEmpty) {
-      usedGroupPrimaryInTrend = true;
-      final sorted = groupCounts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-      trend = Panel(
-        title: 'Records by $groupCol',
-        subtitle: 'Row count',
-        kind: PanelKind.vbars,
-        items: [for (final e in sorted.take(8)) BarItem(_abbr(e.key), e.value, fmtInt(e.value))],
-      );
-    } else if (trackedNumeric.length >= 2) {
-      trend = Panel(
-        title: 'Numeric column averages',
-        subtitle: 'Mean value per column',
-        kind: PanelKind.vbars,
-        items: [
-          for (final c in trackedNumeric)
-            if (stats[c]?.mean != null) BarItem(_abbr(c), stats[c]!.mean!.abs(), fmtNum(stats[c]!.mean)),
-        ],
-      );
-    } else {
-      trend = Panel(
-        title: 'Trend overview',
-        kind: PanelKind.series,
-        unavailable: dateCol == null
-            ? 'Map a Date / Time column or a Group by column in Column mapping to visualize trends.'
-            : 'The “$dateCol” values couldn’t be parsed as dates.',
-      );
-    }
-
-    // ── Panel 1: Category breakdown (horizontal bars) ──
-    late final Panel breakdownPanel;
-    if (groupCol != null && !usedGroupPrimaryInTrend && primary != null && groupAgg?[primary] != null) {
-      final additive = _isAdditive(primary);
-      final entries = groupAgg![primary]!.entries.take(8).toList();
-      final missing = profile.column(groupCol)?.missingCount ?? 0;
-      breakdownPanel = Panel(
-        title: '${additive ? '' : 'Average '}$primary by $groupCol'.trim(),
-        subtitle: _isCurrency(primary) ? currency : (additive ? 'Sum' : 'Mean'),
-        kind: PanelKind.hbars,
-        items: [
-          for (final e in entries)
-            BarItem(
-              e.key,
-              additive ? e.value.sum : e.value.mean,
-              additive ? fmtCompact(e.value.sum) : fmtNum(e.value.mean),
-            ),
-        ],
-        note: missing > 0 ? '${fmtInt(missing)} rows without $groupCol are excluded.' : null,
-      );
-    } else if (groupCol != null && usedGroupPrimaryInTrend && secondary != null && groupAgg?[secondary] != null) {
-      final additive = _isAdditive(secondary);
-      final entries = groupAgg![secondary]!.entries.take(8).toList();
-      breakdownPanel = Panel(
-        title: '${additive ? '' : 'Average '}$secondary by $groupCol'.trim(),
-        subtitle: _isCurrency(secondary) ? currency : (additive ? 'Sum' : 'Mean'),
-        kind: PanelKind.hbars,
-        items: [
-          for (final e in entries)
-            BarItem(
-              e.key,
-              additive ? e.value.sum : e.value.mean,
-              additive ? fmtCompact(e.value.sum) : fmtNum(e.value.mean),
-            ),
-        ],
-      );
-    } else if (groupCol != null && groupCounts != null && groupCounts.isNotEmpty) {
-      final sorted = groupCounts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-      breakdownPanel = Panel(
-        title: 'Records by $groupCol',
-        subtitle: 'Row count',
-        kind: PanelKind.hbars,
-        items: [for (final e in sorted.take(8)) BarItem(e.key, e.value, fmtInt(e.value))],
-      );
-    } else if (trackedNumeric.isNotEmpty) {
-      breakdownPanel = Panel(
-        title: 'Numeric column summary',
-        subtitle: 'Mean values',
-        kind: PanelKind.hbars,
-        items: [
-          for (final c in trackedNumeric)
-            if (stats[c]?.mean != null) BarItem(c, stats[c]!.mean!.abs(), fmtNum(stats[c]!.mean)),
-        ],
-      );
-    } else {
-      breakdownPanel = Panel(
-        title: 'Category breakdown',
-        kind: PanelKind.hbars,
-        unavailable: 'Map a “Group by (category)” column to compare groups.',
-      );
-    }
-
-    // ── Panel 2: Distribution share (donut) or Correlations (hbars) ──
-    late final Panel secondPanel;
-    final donutCol = secondaryGroup ?? groupCol;
-    if (secondaryGroup != null) {
-      final secCounts = await _counts(secondaryGroup);
-      if (secCounts != null && secCounts.isNotEmpty) {
-        secondPanel = Panel(
-          title: '$secondaryGroup share',
-          subtitle: 'Share of records',
-          kind: PanelKind.donut,
-          items: _shares(secCounts, profile.column(secondaryGroup)?.uniqueCount),
-        );
-      } else {
-        secondPanel = Panel(title: '$secondaryGroup share', kind: PanelKind.donut, unavailable: 'No category counts available.');
-      }
-    } else if (primary != null && allNumeric.length >= 2) {
-      final corrs = await _correlations(primary, allNumeric);
-      if (corrs != null && corrs.isNotEmpty) {
-        final sorted = corrs.entries.toList()..sort((a, b) => b.value.abs().compareTo(a.value.abs()));
-        secondPanel = Panel(
-          title: 'Correlations with $primary',
-          subtitle: 'Pearson r',
-          kind: PanelKind.hbars,
-          items: [
-            for (final e in sorted.take(6)) BarItem(e.key, e.value.abs(), fmtSigned(e.value, suffix: '', decimals: 2)),
-          ],
-        );
-      } else if (donutCol != null && groupCounts != null && groupCounts.isNotEmpty) {
-        secondPanel = Panel(
-          title: '$donutCol share',
-          subtitle: 'Share of records',
-          kind: PanelKind.donut,
-          items: _shares(groupCounts, profile.column(donutCol)?.uniqueCount),
-        );
-      } else {
-        secondPanel = Panel(
-          title: 'Distribution',
-          kind: PanelKind.donut,
-          unavailable: 'Add a categorical column or 2+ numeric columns to view distributions.',
-        );
-      }
-    } else if (donutCol != null && groupCounts != null && groupCounts.isNotEmpty) {
-      secondPanel = Panel(
-        title: '$donutCol share',
-        subtitle: 'Share of records',
-        kind: PanelKind.donut,
-        items: _shares(groupCounts, profile.column(donutCol)?.uniqueCount),
-      );
-    } else {
-      secondPanel = Panel(
-        title: 'Distribution',
-        kind: PanelKind.donut,
-        unavailable: 'Map a category column to view distribution share.',
-      );
-    }
-
-    // ── Panel 3: Summary table ──
-    late final Panel tablePanel;
-    if (groupCol != null) {
-      final names = (groupCounts?.keys.toList() ?? groupAgg?.values.firstOrNull?.keys.toList() ?? [])
-        ..sort((a, b) => (groupCounts?[b] ?? 0).compareTo(groupCounts?[a] ?? 0));
-      final cols = <String>[
-        groupCol,
-        'Count',
-        if (primary != null && groupAgg?[primary] != null) '${_isAdditive(primary) ? 'Total' : 'Avg'} $primary',
-        if (secondary != null && groupAgg?[secondary] != null) '${_isAdditive(secondary) ? 'Total' : 'Avg'} $secondary',
-      ];
-      tablePanel = Panel(
-        title: 'Breakdown by $groupCol',
-        kind: PanelKind.table,
-        columns: cols,
-        rows: [
-          for (final n in names.take(6))
-            [
-              n,
-              fmtInt(groupCounts?[n]),
-              if (primary != null && groupAgg?[primary] != null)
-                groupAgg![primary]![n] == null
-                    ? '—'
-                    : _fmtVal(primary, _isAdditive(primary) ? groupAgg[primary]![n]!.sum : groupAgg[primary]![n]!.mean, compact: _isAdditive(primary)),
-              if (secondary != null && groupAgg?[secondary] != null)
-                groupAgg![secondary]![n] == null
-                    ? '—'
-                    : _fmtVal(secondary, _isAdditive(secondary) ? groupAgg[secondary]![n]!.sum : groupAgg[secondary]![n]!.mean, compact: _isAdditive(secondary)),
-            ],
-        ],
-      );
-    } else if (trackedNumeric.isNotEmpty) {
-      tablePanel = Panel(
-        title: 'Numeric columns summary',
-        kind: PanelKind.table,
-        columns: ['Column', 'Mean', 'Median', 'Min', 'Max'],
-        rows: [
-          for (final c in trackedNumeric)
-            if (stats[c] case final st?)
-              [c, fmtNum(st.mean), fmtNum(st.median), fmtNum(st.min), fmtNum(st.max)],
-        ],
-      );
-    } else {
-      tablePanel = Panel(
-        title: 'Columns overview',
-        kind: PanelKind.table,
-        columns: ['Column', 'Type', 'Unique', 'Missing'],
-        rows: [
-          for (final c in profile.columns.take(8))
-            [c.name, c.type, fmtInt(c.uniqueCount), fmtInt(c.missingCount)],
-        ],
-      );
-    }
-
-    final panels = [breakdownPanel, secondPanel, tablePanel];
-    return DashboardData(
-      datasetId: dataset.id,
-      kpis: kpis,
-      trend: trend,
-      panels: panels,
-      metricsError: metricsError,
-      context: _contextFrom(kpis, panels, trend),
-      computedAt: DateTime.now(),
-    );
-  }
-
-  List<BarItem> _shares(Map<String, double> values, int? uniqueCount) {
-    final total = values.values.fold<double>(0, (a, b) => a + b);
-    if (total <= 0) return [];
-    final sorted = values.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-    final head = sorted.take(4).toList();
-    final rest = sorted.skip(4).fold<double>(0, (a, e) => a + e.value);
-    final restCount = math.max(sorted.length - 4, (uniqueCount ?? sorted.length) - 4);
-    return [
-      for (final e in head) BarItem(e.key, e.value / total * 100, fmtPct(e.value / total * 100, decimals: 0)),
-      if (rest > 0) BarItem('Other ($restCount)', rest / total * 100, fmtPct(rest / total * 100, decimals: 0)),
-    ];
-  }
-
-  String _abbr(String s) => s.length <= 8 ? s : '${s.substring(0, 7)}.';
 }

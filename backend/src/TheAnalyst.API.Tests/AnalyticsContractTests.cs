@@ -24,6 +24,7 @@ public class AnalyticsContractTests
     public void ReadsVerifiedAiAnswer()
     {
         Assert.Equal("Total: 55", AiServiceClient.ReadAnswer("{\"response\":\"Total: 55\"}"));
+        Assert.Equal("Answer: 42", AiServiceClient.ReadAnswer("{\"answer\":\"Answer: 42\"}"));
     }
 
     [Fact]
@@ -31,14 +32,90 @@ public class AnalyticsContractTests
     {
         var report = new AnalystReport { Title = "Sales <review>", Metrics = "{\"revenue\":55,\"average\":11}" };
         var dataset = new Dataset { Name = "A & B", RowCount = 5, ColumnCount = 3 };
-        var html = ReportService.BuildHtmlReport(report, dataset, "Verified total: 55");
+        var html = ReportService.BuildHtmlReport(report, dataset, "## Summary\n- Verified **total**: 55\n\n<script>alert(1)</script>");
 
         Assert.Contains("Sales &lt;review&gt;", html);
         Assert.Contains("A &amp; B", html);
         Assert.Contains("Rows: 5", html);
         Assert.Contains("&quot;revenue&quot;: 55", html);
         Assert.Contains("&quot;average&quot;: 11", html);
-        Assert.Contains("Verified total: 55", html);
+        Assert.Contains("<h3>Summary</h3>", html);
+        Assert.Contains("<strong>total</strong>", html);
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", html);
+        Assert.DoesNotContain("<script>alert(1)</script>", html);
+    }
+
+    [Fact]
+    public async Task NewAiServiceClientEndpointsSendExpectedPathsAndReadCleaningMetadata()
+    {
+        var handler = new MultiRouteHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://ai-service.invalid") };
+        var client = new AiServiceClient(http, NullLogger<AiServiceClient>.Instance);
+
+        var caps = await client.GetCapabilitiesAsync(CancellationToken.None);
+        Assert.Contains("capabilities", caps);
+        Assert.Equal("/api/v1/capabilities", handler.Paths[^1]);
+
+        using var s1 = new MemoryStream(Encoding.UTF8.GetBytes("a,b\n1,2\n1,2"));
+        var prev = await client.PreviewAsync(s1, "test.csv", 1, 10, CancellationToken.None);
+        Assert.Contains("total_rows", prev);
+        Assert.Equal("/api/v1/preview", handler.Paths[^1]);
+
+        using var s2 = new MemoryStream(Encoding.UTF8.GetBytes("a,b\n1,2"));
+        var dist = await client.DistributionsAsync(s2, "test.csv", "{}", CancellationToken.None);
+        Assert.Contains("numeric", dist);
+        Assert.Equal("/api/v1/distributions", handler.Paths[^1]);
+
+        using var s3 = new MemoryStream(Encoding.UTF8.GetBytes("a,b\n1,2"));
+        var rec = await client.RecommendationsAsync(s3, "test.csv", CancellationToken.None);
+        Assert.Contains("column_roles", rec);
+        Assert.Equal("/api/v1/recommendations", handler.Paths[^1]);
+
+        using var s4 = new MemoryStream(Encoding.UTF8.GetBytes("a,b\n1,2\n1,2"));
+        var (_, cleanMeta) = await client.CleaningExecuteAsync(s4, "test.csv", "{\"operations\":[]}", CancellationToken.None);
+        Assert.Contains("\"rows_removed\":1", cleanMeta);
+
+        var pred = await client.PredictAutoMlAsync("thr-1", "{\"records\":[{\"a\":1}]}", CancellationToken.None);
+        Assert.Contains("predictions", pred);
+        Assert.Equal("/api/v1/automl/experiments/thr-1/predict", handler.Paths[^1]);
+
+        var val = await client.ValidateAutoMlArtifactAsync("thr-1", CancellationToken.None);
+        Assert.Contains("\"valid\":true", val);
+        Assert.Equal("/api/v1/automl/experiments/thr-1/validate-artifact", handler.Paths[^1]);
+    }
+
+    private sealed class MultiRouteHandler : HttpMessageHandler
+    {
+        public List<string> Paths { get; } = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Paths.Add(path);
+            if (path == "/api/v1/cleaning/execute")
+            {
+                var msg = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("a,b\n1,2\n"))
+                };
+                msg.Headers.TryAddWithoutValidation("X-Cleaning-Metadata", "{\"rows_removed\":1}");
+                return Task.FromResult(msg);
+            }
+            var body = path switch
+            {
+                "/api/v1/capabilities" => "{\"capabilities\":[]}",
+                "/api/v1/preview" => "{\"total_rows\":2,\"rows\":[]}",
+                "/api/v1/distributions" => "{\"numeric\":[],\"categorical\":[]}",
+                "/api/v1/recommendations" => "{\"column_roles\":{}}",
+                _ when path.EndsWith("/predict", StringComparison.Ordinal) => "{\"predictions\":[1]}",
+                _ when path.EndsWith("/validate-artifact", StringComparison.Ordinal) => "{\"valid\":true}",
+                _ => "{}"
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            });
+        }
     }
 
     [Fact]

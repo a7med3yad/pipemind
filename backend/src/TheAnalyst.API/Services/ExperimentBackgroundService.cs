@@ -152,6 +152,7 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
         }
 
         var exp = await db.Experiments
+            .IgnoreQueryFilters()
             .Include(e => e.Dataset)
             .FirstOrDefaultAsync(e => e.Id == candidate.Id, ct);
 
@@ -221,6 +222,9 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
             string snapshotJson;
             if (kind == ExperimentWorkKind.Start)
             {
+                if (exp.Dataset is null || exp.Dataset.IsDeleted)
+                    throw new InvalidOperationException("Associated dataset was deleted before the experiment could start.");
+
                 exp.Status = ExperimentStatus.Assessing;
                 exp.StartedAt ??= DateTime.UtcNow;
                 exp.ErrorMessage = null;
@@ -328,7 +332,7 @@ public sealed class ExperimentBackgroundService : BackgroundService, IExperiment
 
         try
         {
-            var (pdfBytes, _, pdfName) = await ai.DownloadAutoMlArtifactAsync(exp.ThreadId, "pdf", ct);
+            var (pdfBytes, _, pdfName) = await ai.DownloadAutoMlArtifactAsync(exp.ThreadId, "report_pdf", ct);
             await using var pdfMs = new MemoryStream(pdfBytes);
             var reportKey = await storage.SaveObjectAsync(
                 _storageOptions.ReportsPrefix, exp.OwnerId, exp.Id, pdfName, pdfMs, ct);

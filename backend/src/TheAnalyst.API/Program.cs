@@ -220,16 +220,23 @@ builder.Services.AddTransient<CorrelationIdDelegatingHandler>();
 
 // ── Rate Limiting ──
 var rateLimitSection = builder.Configuration.GetSection(ApiRateLimitingOptions.SectionName);
+var rateLimitEnabled = rateLimitSection.GetValue<bool?>("Enabled") ?? true;
 var ratePermitLimit = Math.Clamp(rateLimitSection.GetValue<int?>("PermitLimit") ?? 60, 5, 10000);
 var rateWindowSeconds = Math.Clamp(rateLimitSection.GetValue<int?>("WindowSeconds") ?? 60, 1, 3600);
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddFixedWindowLimiter("auth", limiter =>
+    options.AddPolicy("auth", httpContext =>
     {
-        limiter.PermitLimit = ratePermitLimit;
-        limiter.Window = TimeSpan.FromSeconds(rateWindowSeconds);
-        limiter.QueueLimit = 0;
+        if (!rateLimitEnabled)
+            return RateLimitPartition.GetNoLimiter("disabled");
+        var clientIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(clientIp, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = ratePermitLimit,
+            Window = TimeSpan.FromSeconds(rateWindowSeconds),
+            QueueLimit = 0
+        });
     });
 });
 
@@ -260,13 +267,14 @@ builder.Services.AddHealthChecks()
 var app = builder.Build();
 
 // ── Auto-migrate in Development or when Database:AutoMigrate=true ──
-if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Database:AutoMigrate"))
+if (app.Environment.IsDevelopment() ||
+    app.Configuration.GetValue<bool>("Database:AutoMigrate"))
 {
-    using var scope = app.Services.CreateScope();
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    var db = scope.ServiceProvider
+        .GetRequiredService<AppDbContext>();
+
     db.Database.Migrate();
 }
-
 // ── Middleware Pipeline ──
 app.UseForwardedHeaders();
 app.UseMiddleware<CorrelationIdMiddleware>();

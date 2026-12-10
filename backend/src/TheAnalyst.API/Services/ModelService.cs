@@ -74,4 +74,49 @@ public sealed class ModelService : IModelService
 
         return JsonSerializer.Deserialize<JsonElement>(model.VersionsJson);
     }
+
+    public async Task<string> PredictAsync(Guid ownerId, Guid modelId, string requestJson, CancellationToken ct)
+    {
+        var model = await _db.MlModels.AsNoTracking()
+            .Include(m => m.Experiment)
+            .FirstOrDefaultAsync(m => m.Id == modelId && m.OwnerId == ownerId, ct)
+            ?? throw new KeyNotFoundException("Model not found.");
+
+        if (!model.IsSelected)
+            throw new InvalidOperationException("Online predictions are only available for the exported selected model.");
+
+        return await _ai.PredictAutoMlAsync(model.Experiment.ThreadId, requestJson, ct);
+    }
+
+    public async Task<string> ValidateAsync(Guid ownerId, Guid modelId, CancellationToken ct)
+    {
+        var model = await _db.MlModels.AsNoTracking()
+            .Include(m => m.Experiment)
+            .FirstOrDefaultAsync(m => m.Id == modelId && m.OwnerId == ownerId, ct)
+            ?? throw new KeyNotFoundException("Model not found.");
+
+        if (!model.IsSelected)
+            throw new InvalidOperationException("Artifact validation is only available for the exported selected model.");
+
+        return await _ai.ValidateAutoMlArtifactAsync(model.Experiment.ThreadId, ct);
+    }
+
+    public async Task<(byte[] Bytes, string ContentType, string FileName)> DownloadReportPdfAsync(Guid ownerId, Guid modelId, CancellationToken ct)
+    {
+        var model = await _db.MlModels.AsNoTracking()
+            .Include(m => m.Experiment)
+            .FirstOrDefaultAsync(m => m.Id == modelId && m.OwnerId == ownerId, ct)
+            ?? throw new KeyNotFoundException("Model not found.");
+
+        var storageKey = model.ReportPdfStorageKey ?? model.Experiment.ReportPdfStorageKey;
+        if (!string.IsNullOrWhiteSpace(storageKey) && await _storage.ExistsAsync(storageKey, ct))
+        {
+            await using var stream = await _storage.GetFileStreamAsync(storageKey, ct);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms, ct);
+            return (ms.ToArray(), "application/pdf", $"{S3FileStorageService.SanitizeFileName(model.ModelName)}_report.pdf");
+        }
+
+        return await _ai.DownloadAutoMlArtifactAsync(model.Experiment.ThreadId, "report_pdf", ct);
+    }
 }

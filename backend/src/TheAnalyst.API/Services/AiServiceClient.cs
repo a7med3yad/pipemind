@@ -22,6 +22,9 @@ public sealed class AiServiceClient : IAiServiceClient
         return response.IsSuccessStatusCode;
     }
 
+    public async Task<string> GetCapabilitiesAsync(CancellationToken ct) =>
+        await GetAndReadAsync("/api/v1/capabilities", ct);
+
     // ── Profile ──
     public async Task<string> ProfileAsync(Stream file, string fileName, CancellationToken ct)
     {
@@ -36,12 +39,36 @@ public sealed class AiServiceClient : IAiServiceClient
         return await PostAndReadAsync("/api/v1/quality", form, ct);
     }
 
+    // ── Preview ──
+    public async Task<string> PreviewAsync(Stream file, string fileName, int page, int pageSize, CancellationToken ct)
+    {
+        using var form = BuildFileForm(file, fileName);
+        form.Add(new StringContent(page.ToString(), Encoding.UTF8), "page");
+        form.Add(new StringContent(pageSize.ToString(), Encoding.UTF8), "page_size");
+        return await PostAndReadAsync("/api/v1/preview", form, ct);
+    }
+
     // ── Metrics ──
     public async Task<string> MetricsAsync(Stream file, string fileName, string requestJson, CancellationToken ct)
     {
         using var form = BuildFileForm(file, fileName);
         form.Add(new StringContent(requestJson, Encoding.UTF8, "application/json"), "request_str");
         return await PostAndReadAsync("/api/v1/metrics", form, ct);
+    }
+
+    // ── Distributions ──
+    public async Task<string> DistributionsAsync(Stream file, string fileName, string requestJson, CancellationToken ct)
+    {
+        using var form = BuildFileForm(file, fileName);
+        form.Add(new StringContent(requestJson, Encoding.UTF8, "application/json"), "request_str");
+        return await PostAndReadAsync("/api/v1/distributions", form, ct);
+    }
+
+    // ── Recommendations ──
+    public async Task<string> RecommendationsAsync(Stream file, string fileName, CancellationToken ct)
+    {
+        using var form = BuildFileForm(file, fileName);
+        return await PostAndReadAsync("/api/v1/recommendations", form, ct);
     }
 
     // ── Anomalies ──
@@ -74,7 +101,13 @@ public sealed class AiServiceClient : IAiServiceClient
         }
 
         var fileBytes = await response.Content.ReadAsByteArrayAsync(ct);
-        return (fileBytes, "{}");
+        var meta = "{}";
+        if (response.Headers.TryGetValues("X-Cleaning-Metadata", out var values))
+        {
+            var raw = values.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(raw)) meta = raw;
+        }
+        return (fileBytes, meta);
     }
 
     // ── AI Analyze ──
@@ -89,6 +122,23 @@ public sealed class AiServiceClient : IAiServiceClient
     {
         using var content = new StringContent(messagesJson, Encoding.UTF8, "application/json");
         return await PostAndReadAsync("/api/v1/ai/chat", content, ct);
+    }
+
+    public async Task<HttpResponseMessage> StreamChatAsync(string messagesJson, CancellationToken ct)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/v1/ai/chat/stream")
+        {
+            Content = new StringContent(messagesJson, Encoding.UTF8, "application/json")
+        };
+        var response = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var status = response.StatusCode;
+            response.Dispose();
+            _log.LogWarning("AI service /api/v1/ai/chat/stream returned {Status}", (int)status);
+            throw new HttpRequestException($"AI service returned {(int)status}.", null, status);
+        }
+        return response;
     }
 
     public async Task<string> ForecastAsync(Stream file, string fileName, string requestJson, CancellationToken ct)
@@ -147,16 +197,33 @@ public sealed class AiServiceClient : IAiServiceClient
         return (bytes, contentType, fileName);
     }
 
+    public async Task<string> PredictAutoMlAsync(string threadId, string requestJson, CancellationToken ct)
+    {
+        using var content = new StringContent(requestJson, Encoding.UTF8, "application/json");
+        return await PostAndReadAsync($"/api/v1/automl/experiments/{Uri.EscapeDataString(threadId)}/predict", content, ct);
+    }
+
+    public async Task<string> ValidateAutoMlArtifactAsync(string threadId, CancellationToken ct)
+    {
+        using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+        return await PostAndReadAsync($"/api/v1/automl/experiments/{Uri.EscapeDataString(threadId)}/validate-artifact", content, ct);
+    }
+
     // ── Helpers ──
     internal static string ReadAnswer(string body)
     {
         using var document = JsonDocument.Parse(body);
-        if (document.RootElement.ValueKind == JsonValueKind.Object &&
-            document.RootElement.TryGetProperty("response", out var response) &&
-            response.ValueKind == JsonValueKind.String &&
-            response.GetString() is { Length: > 0 } answer)
+        if (document.RootElement.ValueKind == JsonValueKind.Object)
         {
-            return answer;
+            foreach (var key in new[] { "response", "answer" })
+            {
+                if (document.RootElement.TryGetProperty(key, out var prop) &&
+                    prop.ValueKind == JsonValueKind.String &&
+                    prop.GetString() is { Length: > 0 } answer)
+                {
+                    return answer;
+                }
+            }
         }
 
         throw new InvalidDataException("AI service returned an invalid answer.");

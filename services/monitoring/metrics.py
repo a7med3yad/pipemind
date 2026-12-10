@@ -33,6 +33,7 @@ try:
     )
     LLM_ERRORS = Counter("pipemind_llm_errors_total", "LLM invocation or contract failures", ["agent"])
     MODEL_TRAININGS = Counter("pipemind_model_trainings_total", "Model training outcomes", ["status"])
+    MODEL_PREDICTIONS = Counter("pipemind_model_predictions_total", "Exported model inference requests", ["status"])
     ARTIFACT_EXPORT_ERRORS = Counter("pipemind_artifact_export_errors_total", "Final model artifact export failures")
     HTTP_REQUESTS = Counter("pipemind_http_requests_total", "HTTP requests served by PipeMind AI API", ["method", "path", "status"])
     HTTP_DURATION = Histogram(
@@ -104,6 +105,15 @@ def record_model_training(status: str) -> None:
         MODEL_TRAININGS.labels(status=status if status in {"success", "failed"} else "other").inc()
     except Exception:
         log.debug("Could not record model training metric", exc_info=True)
+
+
+def record_prediction(status: str) -> None:
+    if not _available:
+        return
+    try:
+        MODEL_PREDICTIONS.labels(status=status if status in {"success", "error"} else "other").inc()
+    except Exception:
+        log.debug("Could not record prediction metric", exc_info=True)
 
 
 def record_artifact_export_error() -> None:

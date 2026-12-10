@@ -12,12 +12,14 @@ public sealed class ExperimentService : IExperimentService
     private readonly AppDbContext _db;
     private readonly IExperimentQueue _queue;
     private readonly IAiServiceClient _ai;
+    private readonly IFileStorageService _storage;
 
-    public ExperimentService(AppDbContext db, IExperimentQueue queue, IAiServiceClient ai)
+    public ExperimentService(AppDbContext db, IExperimentQueue queue, IAiServiceClient ai, IFileStorageService storage)
     {
         _db = db;
         _queue = queue;
         _ai = ai;
+        _storage = storage;
     }
 
     public async Task<Experiment> CreateAndEnqueueAsync(Guid ownerId, Guid datasetId, string name, string objective, CancellationToken ct)
@@ -169,5 +171,24 @@ public sealed class ExperimentService : IExperimentService
                 ? new { thread_id = exp.ThreadId, stage = exp.Status.ToString(), trace = Array.Empty<string>(), errors = Array.Empty<string>() }
                 : JsonSerializer.Deserialize<JsonElement>(exp.LogsJson);
         }
+    }
+
+    public async Task<(byte[] Bytes, string ContentType, string FileName)> DownloadReportAsync(
+        Guid ownerId, Guid experimentId, string artifactKind, CancellationToken ct)
+    {
+        var exp = await _db.Experiments.AsNoTracking()
+            .FirstOrDefaultAsync(e => e.Id == experimentId && e.OwnerId == ownerId, ct)
+            ?? throw new KeyNotFoundException("Experiment not found.");
+
+        if (artifactKind == "report_pdf" && !string.IsNullOrWhiteSpace(exp.ReportPdfStorageKey) &&
+            await _storage.ExistsAsync(exp.ReportPdfStorageKey, ct))
+        {
+            await using var stream = await _storage.GetFileStreamAsync(exp.ReportPdfStorageKey, ct);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms, ct);
+            return (ms.ToArray(), "application/pdf", $"{S3FileStorageService.SanitizeFileName(exp.Name)}_report.pdf");
+        }
+
+        return await _ai.DownloadAutoMlArtifactAsync(exp.ThreadId, artifactKind, ct);
     }
 }

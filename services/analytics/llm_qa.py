@@ -1,6 +1,7 @@
 """Grounded AI Q&A and analytical report PDF rendering for TheAnalyst.API."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 import html as html_lib
 import json
 import logging
@@ -14,6 +15,7 @@ from config.settings import settings
 from services.llm.factory import create_chat_model
 
 log = logging.getLogger(__name__)
+_CTX_MARKER = "\n\n---\n[PipeMind calculated results]\n"
 
 
 def _pick_llm():
@@ -23,6 +25,44 @@ def _pick_llm():
             if p.api_key:
                 return create_chat_model(cfg, settings, max_tokens=1500)
     return None
+
+
+def _strip_ctx_marker(text: str) -> str:
+    idx = text.find(_CTX_MARKER)
+    return text[:idx].strip() if idx >= 0 else text.strip()
+
+
+def _format_chat_prompt(messages: list[Any], evidence: str) -> str:
+    history_lines: list[str] = []
+    recent = [m for m in messages if isinstance(m, dict)][-10:]
+    last_user = ""
+    for i, m in enumerate(recent):
+        role = str(m.get("role", "")).lower()
+        raw = str(m.get("content") or "").strip()
+        if not raw:
+            continue
+        is_last = i == len(recent) - 1
+        content = raw if (is_last and role == "user") else _strip_ctx_marker(raw)
+        if role == "user":
+            last_user = content
+            history_lines.append(f"User: {content}")
+        elif role == "assistant":
+            history_lines.append(f"Assistant: {content}")
+
+    history_block = "\n".join(history_lines[:-1]) if len(history_lines) > 1 else ""
+    question = last_user or "Summarize this dataset."
+    parts = [
+        "You are PipeMind Copilot, an AI data science and analytics assistant.",
+        "Answer accurately using ONLY the dataset evidence provided below. "
+        "If a figure or column statistic is unavailable, state clearly that it has not been computed yet.",
+        "Format your response in clean GitHub-Flavored Markdown (use headings, bullet lists, tables, "
+        "and fenced code blocks with language identifiers when helpful). Preserve exact numerical values.",
+        f"\nDataset context:\n{evidence}",
+    ]
+    if history_block:
+        parts.append(f"\nRecent conversation:\n{history_block}")
+    parts.append(f"\nUser question: {question}")
+    return "\n".join(parts)
 
 
 def _build_evidence_summary(context: dict[str, Any]) -> tuple[str, list[str]]:
@@ -90,7 +130,7 @@ def answer_analysis(context: dict[str, Any]) -> dict[str, Any]:
             prompt = (
                 "You are a concise, factual data analyst for PipeMind.\n"
                 "Answer ONLY from the provided dataset evidence below. Do NOT invent metrics, percentages, "
-                "or correlations not present in the evidence.\n\n"
+                "or correlations not present in the evidence. Format clearly using Markdown bullets or tables.\n\n"
                 f"Evidence:\n{evidence}\n\n"
                 f"Question: {question}"
             )
@@ -102,8 +142,8 @@ def answer_analysis(context: dict[str, Any]) -> dict[str, Any]:
             log.warning("LLM invocation failed in answer_analysis; returning deterministic summary: %s", exc)
 
     answer = (
-        f"Deterministic evidence summary for '{question}':\n\n{evidence}"
-        "\n\n(Configure an LLM provider key in .env for natural-language narrative synthesis.)"
+        f"### Evidence Summary for `{question}`\n\n{evidence}"
+        "\n\n> Configure an LLM provider key in `.env` for natural-language narrative synthesis."
     )
     return {"answer": answer, "citations": citations, "is_partial": True}
 
@@ -112,12 +152,6 @@ def answer_chat(payload: dict[str, Any]) -> dict[str, Any]:
     """Handle /api/v1/ai/chat payload returning {'response': str} matching AiServiceClient.ReadAnswer."""
     messages = payload.get("messages") or []
     ds_ctx = payload.get("dataset_context") or {}
-    last_user = ""
-    for m in reversed(messages):
-        if isinstance(m, dict) and str(m.get("role", "")).lower() == "user":
-            last_user = str(m.get("content") or "").strip()
-            break
-
     evidence, _ = _build_evidence_summary(ds_ctx if isinstance(ds_ctx, dict) else {})
     try:
         llm = _pick_llm()
@@ -127,12 +161,7 @@ def answer_chat(payload: dict[str, Any]) -> dict[str, Any]:
 
     if llm is not None:
         try:
-            prompt = (
-                "You are PipeMind Copilot. Answer accurately using only the dataset evidence provided.\n"
-                "If a figure is unavailable, state that it has not been computed.\n\n"
-                f"Dataset context:\n{evidence}\n\n"
-                f"User question: {last_user or 'Summarize this dataset.'}"
-            )
+            prompt = _format_chat_prompt(messages if isinstance(messages, list) else [], evidence)
             msg = llm.invoke(prompt)
             content = str(getattr(msg, "content", msg) or "").strip()
             if content:
@@ -142,10 +171,47 @@ def answer_chat(payload: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "response": (
-            f"Based on stored dataset evidence:\n\n{evidence}\n\n"
-            "Note: Configure an LLM API key to enable conversational synthesis."
+            f"### Stored Dataset Evidence\n\n{evidence}\n\n"
+            "> Note: Configure an LLM API key to enable conversational synthesis."
         )
     }
+
+
+def stream_chat(payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Yield incremental {'delta': str} chunks followed by {'done': True, 'response': str}."""
+    messages = payload.get("messages") or []
+    ds_ctx = payload.get("dataset_context") or {}
+    evidence, _ = _build_evidence_summary(ds_ctx if isinstance(ds_ctx, dict) else {})
+    try:
+        llm = _pick_llm()
+    except Exception as exc:
+        log.warning("LLM selection failed in stream_chat: %s", exc)
+        llm = None
+
+    if llm is not None:
+        try:
+            prompt = _format_chat_prompt(messages if isinstance(messages, list) else [], evidence)
+            parts: list[str] = []
+            for chunk in llm.stream(prompt):
+                delta = str(getattr(chunk, "content", chunk) or "")
+                if delta:
+                    parts.append(delta)
+                    yield {"delta": delta}
+            full = "".join(parts).strip()
+            if full:
+                yield {"done": True, "response": full}
+                return
+        except Exception as exc:
+            log.warning("LLM streaming failed in stream_chat; falling back: %s", exc)
+
+    fallback = (
+        f"### Stored Dataset Evidence\n\n{evidence}\n\n"
+        "> Note: Configure an LLM API key to enable conversational synthesis."
+    )
+    step = 48
+    for idx in range(0, len(fallback), step):
+        yield {"delta": fallback[idx : idx + step]}
+    yield {"done": True, "response": fallback}
 
 
 def render_html_to_pdf_bytes(html: str) -> bytes:
@@ -156,6 +222,11 @@ def render_html_to_pdf_bytes(html: str) -> bytes:
     text = re.sub(r"<h1[^>]*>(.*?)</h1>", r"\n# \1\n", text, flags=re.I | re.S)
     text = re.sub(r"<h2[^>]*>(.*?)</h2>", r"\n## \1\n", text, flags=re.I | re.S)
     text = re.sub(r"<h3[^>]*>(.*?)</h3>", r"\n### \1\n", text, flags=re.I | re.S)
+    text = re.sub(r"<strong[^>]*>(.*?)</strong>", r"**\1**", text, flags=re.I | re.S)
+    text = re.sub(r"<b[^>]*>(.*?)</b>", r"**\1**", text, flags=re.I | re.S)
+    text = re.sub(r"<em[^>]*>(.*?)</em>", r"*\1*", text, flags=re.I | re.S)
+    text = re.sub(r"<i[^>]*>(.*?)</i>", r"*\1*", text, flags=re.I | re.S)
+    text = re.sub(r"<code[^>]*>(.*?)</code>", r"`\1`", text, flags=re.I | re.S)
     text = re.sub(r"<li[^>]*>(.*?)</li>", r"\n- \1", text, flags=re.I | re.S)
     text = re.sub(r"<(p|div|br|tr)[^>]*>", "\n", text, flags=re.I)
     text = re.sub(r"<t[dh][^>]*>", " | ", text, flags=re.I)

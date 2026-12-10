@@ -55,26 +55,49 @@ public sealed class AgentService : IAgentService
         });
         await _db.SaveChangesAsync(ct);
 
+        var startedAt = DateTime.UtcNow;
         try
         {
             var context = BuildContext(dataset);
 
+            var history = await _db.ChatMessages.AsNoTracking()
+                .Where(m => m.ConversationId == conversationId)
+                .OrderByDescending(m => m.CreatedAt)
+                .ThenByDescending(m => m.Id)
+                .Take(10)
+                .Select(m => new { role = m.Role.ToString().ToLowerInvariant(), content = m.Content })
+                .ToListAsync(ct);
+
             var chatPayload = JsonSerializer.Serialize(new
             {
-                messages = new[]
-                {
-                    new { role = "user", content = query }
-                },
+                messages = history.AsEnumerable().Reverse(),
                 dataset_context = context is null ? (object)new { } : JsonSerializer.Deserialize<JsonElement>(context)
             });
 
             var aiResponse = await _ai.ChatAsync(chatPayload, ct);
 
             var responseContent = AiServiceClient.ReadAnswer(aiResponse);
+            var completedAt = DateTime.UtcNow;
 
             run.FinalResponse = responseContent;
             run.Status = AgentRunStatus.Completed;
-            run.CompletedAt = DateTime.UtcNow;
+            run.CompletedAt = completedAt;
+            run.ToolCallCount = dataset is not null ? 1 : 0;
+
+            if (dataset is not null)
+            {
+                _db.ToolExecutions.Add(new ToolExecution
+                {
+                    AgentRunId = run.Id,
+                    ToolName = "dataset_evidence_lookup",
+                    InputParameters = JsonSerializer.Serialize(new { datasetId = dataset.Id, datasetName = dataset.Name }),
+                    Output = JsonSerializer.Serialize(new { hasProfile = dataset.ProfileJson is not null, hasQuality = dataset.QualityJson is not null, hasMetrics = dataset.MetricsJson is not null, hasAnomalies = dataset.AnomaliesJson is not null }),
+                    Status = ToolExecutionStatus.Completed,
+                    StartedAt = startedAt,
+                    CompletedAt = completedAt,
+                    DurationMs = (long)(completedAt - startedAt).TotalMilliseconds
+                });
+            }
 
             _db.ChatMessages.Add(new ChatMessage
             {
@@ -129,12 +152,14 @@ public sealed class AgentService : IAgentService
         if (dataset is null) return null;
         return JsonSerializer.Serialize(new
         {
-            name = dataset.Name,
-            rows = dataset.RowCount,
-            columns = dataset.ColumnCount,
+            dataset_name = dataset.Name,
+            row_count = dataset.RowCount,
+            column_count = dataset.ColumnCount,
             status = dataset.Status.ToString(),
             profile = dataset.ProfileJson is not null ? JsonSerializer.Deserialize<JsonElement>(dataset.ProfileJson) : (JsonElement?)null,
-            metrics = dataset.MetricsJson is not null ? JsonSerializer.Deserialize<JsonElement>(dataset.MetricsJson) : (JsonElement?)null
+            quality = dataset.QualityJson is not null ? JsonSerializer.Deserialize<JsonElement>(dataset.QualityJson) : (JsonElement?)null,
+            metrics = dataset.MetricsJson is not null ? JsonSerializer.Deserialize<JsonElement>(dataset.MetricsJson) : (JsonElement?)null,
+            anomalies = dataset.AnomaliesJson is not null ? JsonSerializer.Deserialize<JsonElement>(dataset.AnomaliesJson) : (JsonElement?)null
         });
     }
 }

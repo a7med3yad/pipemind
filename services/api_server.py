@@ -10,7 +10,7 @@ from typing import Any
 import uuid
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from config.settings import (
@@ -19,26 +19,38 @@ from config.settings import (
     settings,
     validate_startup_config,
 )
-from services.analytics.llm_qa import answer_analysis, answer_chat, render_html_to_pdf_bytes
+from services.analytics.llm_qa import (
+    answer_analysis,
+    answer_chat,
+    render_html_to_pdf_bytes,
+    stream_chat,
+)
 from services.analytics.tabular_ops import (
+    analyze_dataset_recommendations,
     assess_quality,
+    compute_distributions,
     compute_metrics,
     detect_anomalies,
     execute_cleaning,
     forecast_monthly,
     load_tabular_bytes,
     preview_cleaning,
+    preview_dataframe,
     profile_dataframe,
 )
 from services.automl_service import (
+    get_capabilities_metadata,
     get_experiment_artifact,
     get_experiment_logs,
     get_experiment_snapshot,
+    predict_with_exported_model,
     resume_experiment_workflow,
+    run_sandbox_preflight_check,
     start_experiment_workflow,
+    validate_experiment_artifact,
 )
 from services.logging_config import configure_logging, log_context
-from services.monitoring.metrics import record_http_request
+from services.monitoring.metrics import record_http_request, record_prediction
 
 log = logging.getLogger(__name__)
 
@@ -111,8 +123,31 @@ def health_ready() -> JSONResponse:
     )
 
 
+async def _read_upload_bytes(file: UploadFile) -> bytes:
+    limit = settings.dataset_limits.max_file_size_bytes
+    if file.size is not None and file.size > limit:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Uploaded file exceeds maximum allowed size ({limit // (1024 * 1024)} MB).",
+        )
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded file exceeds maximum allowed size ({limit // (1024 * 1024)} MB).",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _read_upload_df(file: UploadFile):
-    content = await file.read()
+    content = await _read_upload_bytes(file)
     try:
         return load_tabular_bytes(content, file.filename or "dataset.csv")
     except ValueError as exc:
@@ -202,10 +237,45 @@ async def endpoint_cleaning_execute(
     df = await _read_upload_df(file)
     req = _parse_request_str(request_str)
     try:
-        csv_bytes, _meta = execute_cleaning(df, req)
+        csv_bytes, meta = execute_cleaning(df, req)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return Response(content=csv_bytes, media_type="text/csv")
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv",
+        headers={"X-Cleaning-Metadata": json.dumps(meta, ensure_ascii=True)},
+    )
+
+
+@app.get("/api/v1/capabilities", dependencies=[Depends(verify_internal_key)])
+def endpoint_capabilities() -> dict[str, Any]:
+    return get_capabilities_metadata()
+
+
+@app.post("/api/v1/preview", dependencies=[Depends(verify_internal_key)])
+async def endpoint_preview(
+    file: UploadFile = File(...),
+    page: int = Form(1),
+    page_size: int = Form(25),
+) -> dict[str, Any]:
+    df = await _read_upload_df(file)
+    return preview_dataframe(df, page=page, page_size=page_size)
+
+
+@app.post("/api/v1/distributions", dependencies=[Depends(verify_internal_key)])
+async def endpoint_distributions(
+    file: UploadFile = File(...),
+    request_str: str = Form("{}"),
+) -> dict[str, Any]:
+    df = await _read_upload_df(file)
+    req = _parse_request_str(request_str)
+    return compute_distributions(df, req)
+
+
+@app.post("/api/v1/recommendations", dependencies=[Depends(verify_internal_key)])
+async def endpoint_recommendations(file: UploadFile = File(...)) -> dict[str, Any]:
+    df = await _read_upload_df(file)
+    return analyze_dataset_recommendations(df)
 
 
 @app.post("/api/v1/ai/analyze", dependencies=[Depends(verify_internal_key)])
@@ -218,6 +288,25 @@ async def endpoint_ai_analyze(request: Request) -> dict[str, Any]:
 async def endpoint_ai_chat(request: Request) -> dict[str, Any]:
     payload = await request.json()
     return answer_chat(payload if isinstance(payload, dict) else {})
+
+
+@app.post("/api/v1/ai/chat/stream", dependencies=[Depends(verify_internal_key)])
+async def endpoint_ai_chat_stream(request: Request) -> StreamingResponse:
+    payload = await request.json()
+    safe_payload = payload if isinstance(payload, dict) else {}
+
+    def _event_gen():
+        for chunk in stream_chat(safe_payload):
+            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 class RenderPdfRequest(BaseModel):
@@ -239,7 +328,7 @@ async def endpoint_automl_start(
     thread_id: str = Form(...),
     objective: str = Form(...),
 ) -> dict[str, Any]:
-    raw_bytes = await file.read()
+    raw_bytes = await _read_upload_bytes(file)
     try:
         return start_experiment_workflow(
             experiment_id=experiment_id,
@@ -310,3 +399,46 @@ def endpoint_automl_artifact(thread_id: str, artifact_kind: str) -> Response:
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
     )
+
+
+class PredictRequest(BaseModel):
+    records: list[dict[str, Any]] = Field(..., min_length=1, max_length=1000)
+
+
+@app.post("/api/v1/automl/experiments/{thread_id}/predict", dependencies=[Depends(verify_internal_key)])
+def endpoint_automl_predict(thread_id: str, req: PredictRequest) -> dict[str, Any]:
+    try:
+        res = predict_with_exported_model(thread_id, req.records)
+        record_prediction("success")
+        return res
+    except FileNotFoundError as exc:
+        record_prediction("error")
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        record_prediction("error")
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        record_prediction("error")
+        log.exception("Prediction failed for thread %s", thread_id)
+        raise HTTPException(status_code=500, detail=f"Prediction failed: {exc}") from exc
+
+
+@app.post("/api/v1/automl/experiments/{thread_id}/validate-artifact", dependencies=[Depends(verify_internal_key)])
+def endpoint_automl_validate_artifact(thread_id: str) -> dict[str, Any]:
+    try:
+        return validate_experiment_artifact(thread_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/sandbox/preflight", dependencies=[Depends(verify_internal_key)])
+def endpoint_sandbox_preflight() -> dict[str, Any]:
+    try:
+        return run_sandbox_preflight_check()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        log.exception("Sandbox preflight failed")
+        raise HTTPException(status_code=502, detail=f"Sandbox preflight failed: {exc}") from exc

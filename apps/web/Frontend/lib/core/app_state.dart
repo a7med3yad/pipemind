@@ -9,22 +9,19 @@ import '../api/api_client.dart';
 import '../models/models.dart';
 import '../platform/navigation.dart';
 import 'dashboard_engine.dart';
-import 'modules.dart';
+import 'dataset_inspector.dart';
 
-enum AppRoute { home, upload, profile, mapping, dashboard, experiments, models, copilot, reports, settings }
+enum AppRoute { home, upload, profile, dashboard, experiments, models, copilot, reports, settings }
 
-/// On Windows the app talks to the hosted API. In the browser it talks to the
-/// address it was served from: the API only accepts browser calls from its own
-/// domain, so the web build must be hosted there or behind a proxy
-/// (tool/serve_web.dart).
+/// Base API URL: web builds talk to same-origin `/api` unless overridden at compile time.
 String get defaultBaseUrl {
   const configured = String.fromEnvironment('API_BASE_URL');
   if (configured.isNotEmpty) return configured;
   return kIsWeb ? '${Uri.base.origin}/api' : 'https://pipemind.duckdns.org/api';
 }
 
-/// App-wide state: session, navigation, the dataset being worked on and
-/// client-side preferences (the backend has no settings API).
+/// Application-wide state: auth session, adaptive navigation, active dataset,
+/// live server capabilities, and persisted preferences.
 class AppState extends ChangeNotifier {
   AppState(this._prefs, {http.Client? httpClient}) {
     api = ZAnalystApi(
@@ -34,6 +31,7 @@ class AppState extends ChangeNotifier {
       client: httpClient,
     );
     route = _routeFromPath();
+    navExpanded = _prefs.getBool('navExpanded') ?? true;
     _stopNavigation = listenForNavigation(() {
       route = _routeFromPath();
       notifyListeners();
@@ -105,7 +103,7 @@ class AppState extends ChangeNotifier {
       _prefs.remove('refreshToken');
     }
     notifyListeners();
-    refreshDatasets();
+    refreshWorkspace();
     checkHealth();
   }
 
@@ -135,6 +133,10 @@ class AppState extends ChangeNotifier {
     user = null;
     sessionExpired = expired;
     datasets = [];
+    experiments = [];
+    models = [];
+    reports = [];
+    capabilities = null;
     currentDataset = null;
     dashboards.clear();
     dashboardInsights.clear();
@@ -161,7 +163,7 @@ class AppState extends ChangeNotifier {
       user = refreshed;
       notifyListeners();
     } on ApiException {
-      // Keep a valid cached profile when the server is temporarily unavailable.
+      // Keep cached profile when server is temporarily unavailable.
     }
   }
 
@@ -171,9 +173,10 @@ class AppState extends ChangeNotifier {
 
   // ───────── Navigation ─────────
   AppRoute route = AppRoute.home;
+  bool navExpanded = true;
   String searchQuery = '';
 
-  /// Question handed to the Copilot screen from elsewhere (Home, dashboards).
+  /// Question handed to the Copilot screen from elsewhere (Overview, Analysis).
   String? copilotDraft;
 
   void askCopilot(String question) {
@@ -181,9 +184,16 @@ class AppState extends ChangeNotifier {
     go(AppRoute.copilot);
   }
 
+  void setNavExpanded(bool v) {
+    navExpanded = v;
+    _prefs.setBool('navExpanded', v);
+    notifyListeners();
+  }
+
   static AppRoute _routeFromPath() {
     final path = currentPath;
-    return AppRoute.values.firstWhere((route) => path == '/${route.name}', orElse: () => AppRoute.home);
+    if (path == '/mapping' || path == '/analysis') return AppRoute.dashboard;
+    return AppRoute.values.firstWhere((r) => path == '/${r.name}', orElse: () => AppRoute.home);
   }
 
   void go(AppRoute r) {
@@ -197,13 +207,53 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ───────── Datasets ─────────
+  // ───────── Workspace Overview & Capabilities ─────────
   List<Dataset> datasets = [];
   bool datasetsLoading = false;
   String? datasetsError;
 
+  List<MlExperiment> experiments = [];
+  List<MlModel> models = [];
+  List<Report> reports = [];
+  CapabilitiesReport? capabilities;
+
   String? currentDatasetId;
   Dataset? currentDataset;
+
+  Future<void> refreshWorkspace() async {
+    await Future.wait([
+      refreshDatasets(),
+      refreshOverviewSummaries(),
+      refreshCapabilities(),
+    ]);
+  }
+
+  Future<void> refreshCapabilities() async {
+    if (api.token == null) return;
+    try {
+      capabilities = await api.getCapabilities();
+      notifyListeners();
+    } on ApiException {
+      // Capabilities fallback remains graceful.
+    }
+  }
+
+  Future<void> refreshOverviewSummaries() async {
+    final token = api.token;
+    if (token == null) return;
+    try {
+      final results = await Future.wait<Object?>([
+        api.listExperiments(page: 1, pageSize: 20).then<Object?>((r) => r.items).catchError((_) => null),
+        api.listModels(page: 1, pageSize: 20).then<Object?>((r) => r.items).catchError((_) => null),
+        api.listAllReports().then<Object?>((r) => r).catchError((_) => null),
+      ]);
+      if (token != api.token) return;
+      if (results[0] is List<MlExperiment>) experiments = results[0] as List<MlExperiment>;
+      if (results[1] is List<MlModel>) models = results[1] as List<MlModel>;
+      if (results[2] is List<Report>) reports = results[2] as List<Report>;
+      notifyListeners();
+    } catch (_) {}
+  }
 
   Future<void> refreshDatasets() async {
     final token = api.token;
@@ -222,6 +272,9 @@ class AppState extends ChangeNotifier {
       }
       all.sort((a, b) => (b.lastActivity ?? DateTime(0)).compareTo(a.lastActivity ?? DateTime(0)));
       datasets = all;
+      if (currentDatasetId != null && currentDataset == null) {
+        currentDataset = datasets.where((d) => d.id == currentDatasetId).firstOrNull;
+      }
     } on ApiException catch (e) {
       if (token == api.token) datasetsError = e.message;
     } finally {
@@ -271,7 +324,8 @@ class AppState extends ChangeNotifier {
   void forgetDataset(String id) {
     datasets.removeWhere((d) => d.id == id);
     dashboards.remove(id);
-    _prefs.remove('mapping:$id');
+    dashboardInsights.remove(id);
+    _prefs.remove('analysisConfig:$id');
     if (currentDatasetId == id) {
       currentDataset = null;
       currentDatasetId = null;
@@ -280,31 +334,28 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ───────── Column mapping (client-side; no backend endpoint) ─────────
-  static final _validMappingKeys = {for (final f in dashboardFields) f.key};
-
-  Map<String, String>? mappingFor(String datasetId) {
-    final raw = _prefs.getString('mapping:$datasetId');
+  // ───────── Per-dataset exploratory role configuration ─────────
+  AnalysisConfig? analysisConfigFor(String datasetId) {
+    final raw = _prefs.getString('analysisConfig:$datasetId');
     if (raw == null) return null;
-    final decoded = Map<String, String>.from(jsonDecode(raw));
-    // Ignore legacy domain-specific mappings (e.g. orderId/employeeId/campaign) so auto-detection runs cleanly.
-    if (decoded.isNotEmpty && decoded.keys.every((k) => !_validMappingKeys.contains(k))) {
+    try {
+      return AnalysisConfig.fromJson(Map<String, dynamic>.from(jsonDecode(raw) as Map));
+    } catch (_) {
       return null;
     }
-    return decoded;
   }
 
-  void saveMapping(String datasetId, Map<String, String> mapping) {
-    _prefs.setString('mapping:$datasetId', jsonEncode(mapping));
+  void saveAnalysisConfig(String datasetId, AnalysisConfig config) {
+    _prefs.setString('analysisConfig:$datasetId', jsonEncode(config.toJson()));
     dashboards.remove(datasetId);
     notifyListeners();
   }
 
-  /// Status pill shown in "Recent analysis sessions".
+  /// Concise status pill for a dataset.
   ({String label, String tone}) sessionStatus(Dataset d) {
     switch (d.status) {
       case 'Failed':
-        return (label: 'File rejected', tone: 'error');
+        return (label: 'Failed', tone: 'error');
       case 'Uploaded':
       case 'Profiling':
         return (label: 'Profiling', tone: 'warn');
@@ -312,11 +363,14 @@ class AppState extends ChangeNotifier {
         return (label: 'Cleaning', tone: 'warn');
       case 'Deleted':
         return (label: 'Deleted', tone: 'error');
+      case 'Analyzed':
+        return (label: 'Analyzed', tone: 'success');
+      default:
+        return (label: 'Ready', tone: 'success');
     }
-    return (label: 'Results available', tone: 'success');
   }
 
-  // ───────── Dashboards (in-memory cache) ─────────
+  // ───────── Analysis cache (in-memory) ─────────
   final Map<String, DashboardData> dashboards = {};
   final Map<String, String> dashboardInsights = {};
 
@@ -330,7 +384,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ───────── Preferences (local only) ─────────
+  // ───────── Preferences ─────────
   String get baseUrl => api.baseUrl;
 
   void setBaseUrl(String url) {
@@ -342,35 +396,31 @@ class AppState extends ChangeNotifier {
     checkHealth();
   }
 
-  ThemeMode get themeMode => switch (_prefs.getString('theme')) { 'light' => ThemeMode.light, 'system' => ThemeMode.system, _ => ThemeMode.dark };
+  ThemeMode get themeMode => switch (_prefs.getString('theme')) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        _ => ThemeMode.system,
+      };
 
   void setThemeMode(ThemeMode m) {
-    _prefs.setString('theme', switch (m) { ThemeMode.light => 'light', ThemeMode.system => 'system', _ => 'dark' });
+    _prefs.setString('theme', switch (m) {
+      ThemeMode.light => 'light',
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+    });
     notifyListeners();
   }
 
-  String get currency => _prefs.getString('currency') ?? 'EGP';
+  String get currency => _prefs.getString('currency') ?? 'USD';
   void setCurrency(String c) {
     _prefs.setString('currency', c);
     dashboards.clear();
     notifyListeners();
   }
 
-  String get language => _prefs.getString('language') ?? 'English';
-  void setLanguage(String l) {
-    _prefs.setString('language', l);
-    notifyListeners();
-  }
-
   bool pref(String key, bool fallback) => _prefs.getBool('pref:$key') ?? fallback;
   void setPref(String key, bool v) {
     _prefs.setBool('pref:$key', v);
-    notifyListeners();
-  }
-
-  String get retention => _prefs.getString('retention') ?? '30 days';
-  void setRetention(String v) {
-    _prefs.setString('retention', v);
     notifyListeners();
   }
 }
