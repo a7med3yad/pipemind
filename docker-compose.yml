@@ -1,0 +1,302 @@
+name: pipemind
+
+services:
+  # ==========================================
+  # PUBLIC REVERSE PROXY (NGINX :80 / :443)
+  # ==========================================
+  nginx:
+    build:
+      context: deploy/nginx
+      dockerfile: Dockerfile
+    image: pipemind-nginx:local
+    container_name: pipemind-nginx
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+      grafana:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:-pipemind.duckdns.org}
+      PROMETHEUS_AUTH_USER: ${PROMETHEUS_AUTH_USER:-admin}
+      PROMETHEUS_AUTH_PASSWORD: ${PROMETHEUS_AUTH_PASSWORD:-change-me-strong-prometheus-password}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certbot_conf:/etc/letsencrypt:ro
+      - certbot_www:/var/www/certbot:ro
+    networks:
+      - pipemind-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # ==========================================
+  # LET'S ENCRYPT CERTBOT
+  # ==========================================
+  certbot:
+    image: certbot/certbot:latest
+    container_name: pipemind-certbot
+    restart: unless-stopped
+    volumes:
+      - certbot_conf:/etc/letsencrypt:rw
+      - certbot_www:/var/www/certbot:rw
+    entrypoint: /bin/sh -c 'trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $${!}; done;'
+    networks:
+      - pipemind-network
+
+  # ==========================================
+  # DATABASE (PRIVATE)
+  # ==========================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: pipemind-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-theanalyst}
+      POSTGRES_USER: ${POSTGRES_USER:-theanalyst_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local-db-password}
+    expose:
+      - "5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - pipemind-network
+
+  # ==========================================
+  # OBJECT STORAGE - MINIO (PRIVATE)
+  # ==========================================
+  minio:
+    image: quay.io/minio/minio:latest
+    container_name: pipemind-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-change-me-minio-password}
+    expose:
+      - "9000"
+      - "9001"
+    volumes:
+      - miniodata:/data
+    networks:
+      - pipemind-network
+
+  minio-init:
+    image: quay.io/minio/mc:latest
+    container_name: pipemind-minio-init
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_started
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-change-me-minio-password}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-theanalyst-datasets}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        until mc ready local; do
+          echo "Waiting for MinIO..."
+          sleep 3
+        done
+        mc mb --ignore-existing "local/$$STORAGE_BUCKET"
+        echo "MinIO bucket initialized successfully."
+    networks:
+      - pipemind-network
+
+  # ==========================================
+  # AI & AUTOML SERVICE (PRIVATE)
+  # ==========================================
+  ai-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pipemind:local
+    container_name: pipemind-ai-service
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      AI_SERVICE_HOST: 0.0.0.0
+      AI_SERVICE_PORT: 8001
+      AI_SERVICE_API_KEY: ${AI_SERVICE_API_KEY:-change-me-internal-ai-service-key-32chars}
+    expose:
+      - "8001"
+      - "8000"
+    volumes:
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+      - ./logs:/app/logs
+      - ./tracking:/app/tracking
+    networks:
+      - pipemind-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # ==========================================
+  # ASP.NET CORE 10 API (PRIVATE)
+  # ==========================================
+  api:
+    build:
+      context: backend/src/TheAnalyst.API
+      dockerfile: Dockerfile
+    image: pipemind-api:local
+    container_name: pipemind-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      ai-service:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ASPNETCORE_URLS: http://+:8080
+      Database__AutoMigrate: "true"
+      ReverseProxy__TrustDockerNetwork: "true"
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-theanalyst};Username=${POSTGRES_USER:-theanalyst_app};Password=${POSTGRES_PASSWORD:-change-me-local-db-password}"
+      Jwt__SigningKey: "${JWT_SIGNING_KEY:-change-me-jwt-signing-key-at-least-32-characters-long}"
+      Jwt__Issuer: "${JWT_ISSUER:-TheAnalyst}"
+      Jwt__Audience: "${JWT_AUDIENCE:-TheAnalyst}"
+      AiService__BaseUrl: "http://ai-service:8001"
+      AiService__ApiKey: "${AI_SERVICE_API_KEY:-change-me-internal-ai-service-key-32chars}"
+      AiService__TimeoutSeconds: "300"
+      Storage__Bucket: "${STORAGE_BUCKET:-theanalyst-datasets}"
+      Storage__ServiceUrl: "http://minio:9000"
+      Storage__AccessKey: "${MINIO_ROOT_USER:-minioadmin}"
+      Storage__SecretKey: "${MINIO_ROOT_PASSWORD:-change-me-minio-password}"
+      Cors__AllowedOrigins__0: "https://${DOMAIN:-pipemind.duckdns.org}"
+      Cors__AllowedOrigins__1: "http://${DOMAIN:-pipemind.duckdns.org}"
+      EnableApiDocs: "${ENABLE_API_DOCS:-true}"
+    expose:
+      - "8080"
+    volumes:
+      - ./uploads:/app/uploads
+    networks:
+      - pipemind-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # ==========================================
+  # FLUTTER WEB SPA (PRIVATE)
+  # ==========================================
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        API_BASE_URL: "${API_BASE_URL:-https://pipemind.duckdns.org/api}"
+    image: pipemind-web:local
+    container_name: pipemind-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    expose:
+      - "80"
+    networks:
+      - pipemind-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # ==========================================
+  # PROMETHEUS (PRIVATE, SERVED AT /prometheus/)
+  # ==========================================
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: pipemind-prometheus
+    restart: unless-stopped
+    depends_on:
+      ai-service:
+        condition: service_healthy
+    expose:
+      - "9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.external-url=https://${DOMAIN:-pipemind.duckdns.org}/prometheus/
+      - --web.route-prefix=/prometheus
+      - --web.enable-lifecycle
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/prometheus/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - pipemind-network
+
+  # ==========================================
+  # GRAFANA (PRIVATE, SERVED AT /grafana/)
+  # ==========================================
+  grafana:
+    image: grafana/grafana:11.5.2
+    container_name: pipemind-grafana
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    expose:
+      - "3000"
+    environment:
+      GF_SERVER_ROOT_URL: https://${DOMAIN:-pipemind.duckdns.org}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me-strong-grafana-password}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/grafana/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - pipemind-network
+
+networks:
+  pipemind-network:
+    driver: bridge
+
+volumes:
+  pgdata:
+  miniodata:
+  prometheus_data:
+  grafana_data:
+  certbot_conf:
+  certbot_www:
