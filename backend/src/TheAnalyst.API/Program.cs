@@ -260,13 +260,14 @@ builder.Services.AddHealthChecks()
 var app = builder.Build();
 
 // ── Auto-migrate in Development or when Database:AutoMigrate=true ──
-if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Database:AutoMigrate"))
+if (app.Environment.IsDevelopment() ||
+    app.Configuration.GetValue<bool>("Database:AutoMigrate"))
 {
-    using var scope = app.Services.CreateScope();
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    var db = scope.ServiceProvider
+        .GetRequiredService<AppDbContext>();
+
     db.Database.Migrate();
 }
-
 // ── Middleware Pipeline ──
 app.UseForwardedHeaders();
 app.UseMiddleware<CorrelationIdMiddleware>();
